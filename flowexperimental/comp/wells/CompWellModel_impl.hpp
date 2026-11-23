@@ -378,15 +378,7 @@ void
 CompWellModel<TypeTag>::
 beginIteration()
 {
-    // do we need to do every iteration here?
-    const auto& grid = simulator_.vanguard().grid();
-    const auto& gridView = grid.leafGridView();
-    ElementContext elemCtx(simulator_);
-    for (const auto& elem : elements(gridView, Dune::Partitions::interior)) {
-        elemCtx.updatePrimaryStencil(elem);
-        elemCtx.updatePrimaryIntensiveQuantities(/*timeIdx=*/0);
-    }
-
+    // The model has updated the cached intensive quantities, which the wells read.
     assemble(simulator_.timeStepSize());
 }
 
