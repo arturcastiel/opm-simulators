@@ -52,6 +52,25 @@ public:
 
     void invalidateAndUpdateIntensiveQuantities(unsigned timeIdx) const
     {
+        updateIntensiveQuantities_(timeIdx, /*mayWarmStart=*/true);
+    }
+
+    /*!
+     * \brief Restore the solution of the previous time step after a failed one.
+     *
+     * As FvBaseDiscretization::updateFailed(), whose element-context update
+     * flashes every cell from Wilson K-values, but cell by cell.
+     */
+    void updateFailed()
+    {
+        this->solution(/*timeIdx=*/0) = this->solution(/*timeIdx=*/1);
+        updateIntensiveQuantities_(/*timeIdx=*/0, /*mayWarmStart=*/false);
+    }
+
+private:
+    // With mayWarmStart, each flash may start from the previous result of its cell.
+    void updateIntensiveQuantities_(unsigned timeIdx, bool mayWarmStart) const
+    {
         if (!this->storeIntensiveQuantities() ||
             timeIdx >= this->cachedIntensiveQuantityHistorySize()) {
             ParentType::invalidateAndUpdateIntensiveQuantities(timeIdx);
@@ -68,7 +87,7 @@ public:
         // Once every cell has a flash result, each flash starts from the previous
         // result of its cell, if thermodynamic hints are enabled.
         const bool warmStartFlash =
-            timeIdx == 0 && this->enableThermodynamicHints_ && hasFlashResults_;
+            mayWarmStart && timeIdx == 0 && this->enableThermodynamicHints_ && hasFlashResults_;
 
         // An exception must not escape the parallel loop, which would call
         // std::terminate(); rethrow it afterwards, so that a failed flash
@@ -103,7 +122,6 @@ public:
         }
     }
 
-private:
     // whether the cached quantities of every cell hold a flash result
     mutable bool hasFlashResults_ = false;
 };
