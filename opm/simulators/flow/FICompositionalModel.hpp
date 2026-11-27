@@ -27,10 +27,12 @@
 #define OPM_FI_COMPOSITIONAL_MODEL_HPP
 
 #include <opm/models/ptflash/flashmodel.hh>
+#include <opm/models/utils/alignedallocator.hh>
 #include <opm/models/utils/propertysystem.hh>
 
 #include <exception>
 #include <mutex>
+#include <vector>
 
 namespace Opm {
 
@@ -56,15 +58,33 @@ public:
     }
 
     /*!
+     * \brief Make the current solution the one of the previous time step.
+     */
+    void advanceTimeLevel()
+    {
+        ParentType::advanceTimeLevel();
+        // the kept quantities belong to the solution of an earlier time step
+        keptQuantitiesValid_ = false;
+    }
+
+    /*!
      * \brief Restore the solution of the previous time step after a failed one.
      *
      * As FvBaseDiscretization::updateFailed(), whose element-context update
-     * flashes every cell from Wilson K-values, but cell by cell.
+     * flashes every cell from Wilson K-values, but cell by cell. The restored
+     * quantities are kept: if the retried step fails too, they are restored
+     * without a flash, since a flash of the same solution from Wilson K-values
+     * gives the same result.
      */
     void updateFailed()
     {
         this->solution(/*timeIdx=*/0) = this->solution(/*timeIdx=*/1);
+        if (keptQuantitiesValid_) {
+            restoreKeptQuantities_();
+            return;
+        }
         updateIntensiveQuantities_(/*timeIdx=*/0, /*mayWarmStart=*/false);
+        keepQuantities_();
     }
 
     template <class Serializer>
@@ -78,6 +98,46 @@ public:
     }
 
 private:
+    using IntensiveQuantitiesVector =
+        std::vector<IntensiveQuantities,
+                    aligned_allocator<IntensiveQuantities, alignof(IntensiveQuantities)>>;
+
+    // Keep a copy of the cached quantities of time level 0.
+    void keepQuantities_()
+    {
+        if (!this->storeIntensiveQuantities() ||
+            this->cachedIntensiveQuantityHistorySize() == 0) {
+            return;
+        }
+
+        const auto& cache = this->intensiveQuantityCache_[/*timeIdx=*/0];
+        const unsigned numDof = cache.size();
+        keptQuantities_.resize(numDof);
+#ifdef _OPENMP
+#pragma omp parallel for
+#endif
+        for (unsigned globalIdx = 0; globalIdx < numDof; ++globalIdx) {
+            keptQuantities_[globalIdx] = cache[globalIdx];
+        }
+        keptQuantitiesValid_ = true;
+    }
+
+    // Make the kept quantities the cached quantities of time level 0.
+    void restoreKeptQuantities_()
+    {
+        auto& cache = this->intensiveQuantityCache_[/*timeIdx=*/0];
+        const unsigned numDof = cache.size();
+#ifdef _OPENMP
+#pragma omp parallel for
+#endif
+        for (unsigned globalIdx = 0; globalIdx < numDof; ++globalIdx) {
+            cache[globalIdx] = keptQuantities_[globalIdx];
+            this->setIntensiveQuantitiesCacheEntryValidity(globalIdx, /*timeIdx=*/0, true);
+        }
+        // as after the update they were kept from
+        hasFlashResults_ = true;
+    }
+
     // With mayWarmStart, each flash may start from the previous result of its cell.
     void updateIntensiveQuantities_(unsigned timeIdx, bool mayWarmStart) const
     {
@@ -134,6 +194,10 @@ private:
 
     // whether the cached quantities of every cell hold a flash result
     mutable bool hasFlashResults_ = false;
+
+    // the quantities a failed time step restores, if valid
+    IntensiveQuantitiesVector keptQuantities_;
+    bool keptQuantitiesValid_ = false;
 };
 
 } // namespace Opm
