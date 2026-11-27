@@ -53,9 +53,39 @@
 
 #include <array>
 #include <iterator>
+#include <optional>
 #include <string>
+#include <type_traits>
 
 namespace Opm {
+
+namespace detail {
+
+//! The memory a flash solver keeps of a cell's last flash, if it keeps one.
+template <class FlashSolver, class = void>
+struct FlashSolverMemory
+{
+    static constexpr bool available = false;
+    struct Memory {};
+    struct MemoryOptions
+    {
+        bool predict = false;
+        bool reuse = false;
+        bool phase_memory = false;
+    };
+};
+
+template <class FlashSolver>
+struct FlashSolverMemory<FlashSolver,
+                         std::void_t<typename FlashSolver::Memory,
+                                     typename FlashSolver::MemoryOptions>>
+{
+    static constexpr bool available = true;
+    using Memory = typename FlashSolver::Memory;
+    using MemoryOptions = typename FlashSolver::MemoryOptions;
+};
+
+} // namespace detail
 
 /*!
  * \ingroup FlashModel
@@ -103,6 +133,9 @@ class FlashIntensiveQuantities
     using ComponentVector = Dune::FieldVector<Evaluation, numComponents>;
     using DimMatrix = Dune::FieldMatrix<Scalar, dimWorld, dimWorld>;
 
+    using FlashMemoryTraits = detail::FlashSolverMemory<FlashSolver>;
+    using FlashMemory = typename FlashMemoryTraits::Memory;
+
     using DiffusionIntensiveQuantities = ::Opm::DiffusionIntensiveQuantities<TypeTag, enableDiffusion>;
     using EnergyIntensiveQuantities = ::Opm::EnergyIntensiveQuantities<TypeTag, enableEnergy>;
     using FluxIntensiveQuantities = typename FluxModule::FluxIntensiveQuantities;
@@ -134,12 +167,21 @@ public:
         Scalar tolerance;
         int verbosity;
         PTFlashMethod method;
+        //! What the flash may use of the cell's last flash; all off by default
+        //! and where the switches are not registered.
+        typename FlashMemoryTraits::MemoryOptions memory{};
 
         static FlashSettings fromParameters()
         {
-            return {Parameters::Get<Parameters::FlashTolerance<Scalar>>(),
-                    Parameters::Get<Parameters::FlashVerbosity>(),
-                    ptFlashMethodFromString(Parameters::Get<Parameters::FlashTwoPhaseMethod>())};
+            FlashSettings settings{
+                Parameters::Get<Parameters::FlashTolerance<Scalar>>(),
+                Parameters::Get<Parameters::FlashVerbosity>(),
+                ptFlashMethodFromString(Parameters::Get<Parameters::FlashTwoPhaseMethod>())};
+            settings.memory.predict = Parameters::Get<Parameters::FlashPredictSplit>(false);
+            settings.memory.reuse = settings.memory.predict
+                && Parameters::Get<Parameters::FlashReuseDerivatives>(false);
+            settings.memory.phase_memory = Parameters::Get<Parameters::FlashPhaseMemory>(false);
+            return settings;
         }
     };
 
@@ -164,7 +206,7 @@ public:
 
         ParameterCache paramCache(problem.eosRegionIndex(globalIdx));
         updatePhaseProperties_(problem, priVars, globalIdx, timeIdx,
-                               hint, problem.pvtRegionIndex(elemCtx, dofIdx, timeIdx),
+                               hint, hint, problem.pvtRegionIndex(elemCtx, dofIdx, timeIdx),
                                problem.materialLawParams(elemCtx, dofIdx, timeIdx), paramCache,
                                FlashSettings::fromParameters());
 
@@ -229,6 +271,7 @@ public:
 
         ParameterCache paramCache(problem.eosRegionIndex(globalIdx));
         updatePhaseProperties_(problem, priVars, globalIdx, timeIdx, hint,
+                               warmStartFlash ? this : nullptr,
                                problem.pvtRegionIndex(globalIdx),
                                problem.materialLawParams(globalIdx), paramCache, flashSettings);
 
@@ -247,13 +290,16 @@ private:
                                 unsigned globalIdx,
                                 unsigned timeIdx,
                                 const FlashIntensiveQuantities* hint,
+                                const FlashIntensiveQuantities* lastFlash,
                                 unsigned pvtRegionIdx,
                                 const MaterialLawParams& materialParams,
                                 ParameterCache& paramCache,
                                 const FlashSettings& flashSettings)
     {
         const unsigned eosRegionIdx = problem.eosRegionIndex(globalIdx);
-        const auto [flashTolerance, flashVerbosity, ptFlashMethod] = flashSettings;
+        const Scalar flashTolerance = flashSettings.tolerance;
+        const int flashVerbosity = flashSettings.verbosity;
+        const PTFlashMethod ptFlashMethod = flashSettings.method;
         // Extract the overall component mole fractions; the last fraction is dependent.
         ComponentVector z(0.);
         {
@@ -311,8 +357,24 @@ private:
             OpmLog::debug(fmt::format("Updating the intensive quantities for cell {}",
                                       globalIdx));
         }
-        FlashSolver::solve(fluidState_, ptFlashMethod, flashTolerance, eosRegionIdx,
-                           flashVerbosity);
+        // lastFlash, the cell's last flash, whose memory this flash may use,
+        // can be this object: its memory is copied before it is rewritten.
+        bool flashed = false;
+        if constexpr (FlashMemoryTraits::available) {
+            const auto& memoryOptions = flashSettings.memory;
+            if (memoryOptions.predict || memoryOptions.phase_memory) {
+                const std::optional<FlashMemory> lastMemory =
+                    lastFlash ? std::optional<FlashMemory>(lastFlash->flashMemory_) : std::nullopt;
+                FlashSolver::solve(fluidState_, lastMemory ? &*lastMemory : nullptr,
+                                   flashMemory_, memoryOptions, ptFlashMethod, flashTolerance,
+                                   eosRegionIdx, flashVerbosity);
+                flashed = true;
+            }
+        }
+        if (!flashed) {
+            FlashSolver::solve(fluidState_, ptFlashMethod, flashTolerance, eosRegionIdx,
+                               flashVerbosity);
+        }
 
         if (flashVerbosity >= 5) {
             std::string phaseCompositions;
@@ -506,6 +568,8 @@ public:
     { return porosity_; }
 
 private:
+    //! What the next flash of this cell may use of this one.
+    FlashMemory flashMemory_;
     bool hasHydrocarbon_{true};
     DimMatrix intrinsicPerm_;
     FluidState fluidState_;
