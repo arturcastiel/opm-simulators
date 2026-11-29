@@ -861,22 +861,15 @@ private:
             psat = memo.saturationPressure;
         }
         else {
-            // The search starts from the cell's last answer, see
-            // SaturationPressure::Start.
             psat = CompositionalContainer<FluidSystem>::cellSaturationPressure(
                 liquidFraction,
                 getValue(fluidState.pressure(oilPhaseIdx)),
                 moleFractions,
                 temperature,
-                eosRegionIdx,
-                memo.start);
+                eosRegionIdx);
             if (singlePhase) {
-                memo.moleFractions = moleFractions;
-                memo.temperature = temperature;
-                memo.liquidFraction = liquidFraction;
-                memo.eosRegionIdx = eosRegionIdx;
-                memo.saturationPressure = psat;
-                memo.valid = true;
+                memo = SaturationPressureMemo{moleFractions, temperature, liquidFraction,
+                                              eosRegionIdx, psat, true};
             }
         }
         if (!psat) {
@@ -901,7 +894,6 @@ private:
         unsigned eosRegionIdx{};
         std::optional<Scalar> saturationPressure{};
         bool valid{false};
-        typename CompositionalContainer<FluidSystem>::SaturationPressureStart start{};
     };
 
     const Simulator& simulator_;

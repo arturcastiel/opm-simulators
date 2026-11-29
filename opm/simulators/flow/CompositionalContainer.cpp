@@ -247,20 +247,6 @@ cellSaturationPressure(const Scalar liquidFraction,
                        const Scalar temperature,
                        const unsigned eosRegionIdx) -> std::optional<Scalar>
 {
-    SaturationPressureStart none{};
-    return cellSaturationPressure(liquidFraction, oilPressure, moleFractions,
-                                  temperature, eosRegionIdx, none);
-}
-
-template<class FluidSystem>
-auto CompositionalContainer<FluidSystem>::
-cellSaturationPressure(const Scalar liquidFraction,
-                       const Scalar oilPressure,
-                       const std::array<Scalar, numComponents>& moleFractions,
-                       const Scalar temperature,
-                       const unsigned eosRegionIdx,
-                       SaturationPressureStart& start) -> std::optional<Scalar>
-{
     // Compare against the flash's exact single-phase labels. Round-off can put
     // a two-phase Rachford-Rice result slightly outside the interval [0, 1].
     const bool liquidOnly = liquidFraction == Scalar{1};
@@ -275,26 +261,13 @@ cellSaturationPressure(const Scalar liquidFraction,
         using Solver = SaturationPressure<Scalar, FluidSystem>;
         typename Solver::CompVec incipient{};
         Scalar psat{};
-        bool found = false;
-        if (start.pressure > Scalar{0} && start.bubble == liquidOnly) {
-            const typename Solver::Start solverStart{start.pressure, start.incipient};
-            found = liquidOnly
-                ? Solver::bubblePressure(moleFractions, temperature, eosRegionIdx, solverStart,
-                                         psat, incipient)
-                : Solver::dewPressure(moleFractions, temperature, eosRegionIdx, solverStart,
-                                      psat, incipient);
-        }
-        else {
-            found = liquidOnly
-                ? Solver::bubblePressure(moleFractions, temperature, eosRegionIdx, psat, incipient)
-                : Solver::dewPressure(moleFractions, temperature, eosRegionIdx, psat, incipient);
-        }
+        const bool found = liquidOnly
+            ? Solver::bubblePressure(moleFractions, temperature, eosRegionIdx, psat, incipient)
+            : Solver::dewPressure(moleFractions, temperature, eosRegionIdx, psat, incipient);
         if (found) {
-            start = SaturationPressureStart{psat, incipient, liquidOnly};
             return psat;
         }
     }
-    start = SaturationPressureStart{};
     return std::nullopt;
 }
 
