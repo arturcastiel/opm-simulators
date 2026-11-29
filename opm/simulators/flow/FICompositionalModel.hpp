@@ -65,13 +65,6 @@ public:
         ParentType::advanceTimeLevel();
         // the kept quantities belong to the solution of an earlier time step
         keptQuantitiesValid_ = false;
-        // Once a time step has failed, each step keeps the quantities it starts
-        // from, the converged ones of the previous step, so that a failed step
-        // restores them without a flash. They differ from a flash from Wilson
-        // K-values within the flash tolerance.
-        if (keepStepStart_) {
-            keepQuantities_();
-        }
     }
 
     /*!
@@ -92,7 +85,6 @@ public:
         }
         updateIntensiveQuantities_(/*timeIdx=*/0, /*mayWarmStart=*/false);
         keepQuantities_();
-        keepStepStart_ = true;
     }
 
 private:
@@ -196,8 +188,6 @@ private:
     // the quantities a failed time step restores, if valid
     IntensiveQuantitiesVector keptQuantities_;
     bool keptQuantitiesValid_ = false;
-    // whether each time step keeps the quantities it starts from
-    bool keepStepStart_ = false;
 };
 
 } // namespace Opm
