@@ -32,6 +32,134 @@ namespace Dune
   namespace Amg
   {
 
+#if HAVE_SUITESPARSE_UMFPACK
+    /**
+     * @brief UMFPack for a scalar sparse matrix whose pattern stays fixed while its values change.
+     *
+     * The symbolic analysis is done once, from the first matrix; refactor() redoes only the numeric
+     * factorisation with the current values. The column-compressed copy, the control settings and the
+     * solve are those of Dune::UMFPack, which redoes both steps for every new matrix.
+     */
+    template<class Matrix, class X>
+    class RefactorUMFPack : public InverseOperator<X, X>
+    {
+      using Caller = UMFPackMethodChooser<double>;
+    public:
+      explicit RefactorUMFPack(const Matrix& A)
+        : A_(&A), nonzeroes_(A.nonzeroes())
+      {
+        Caller::defaults(control_);
+        control_[UMFPACK_PRL] = 1; // as Dune::UMFPack with verbosity 0
+        const std::size_t n = A.N();
+        colStart_.assign(n + 1, 0);
+        for (auto row = A.begin(); row != A.end(); ++row) {
+          for (auto col = row->begin(); col != row->end(); ++col) {
+            ++colStart_[col.index() + 1];
+          }
+        }
+        for (std::size_t j = 0; j < n; ++j) {
+          colStart_[j + 1] += colStart_[j];
+        }
+        rowIndex_.resize(colStart_[n]);
+        values_.resize(colStart_[n]);
+        position_.resize(colStart_[n]);
+        std::vector<long int> next(colStart_.begin(), colStart_.end() - 1);
+        std::size_t k = 0;
+        for (auto row = A.begin(); row != A.end(); ++row) {
+          for (auto col = row->begin(); col != row->end(); ++col) {
+            const long int p = next[col.index()]++;
+            rowIndex_[p] = static_cast<long int>(row.index());
+            position_[k++] = p;
+          }
+        }
+        copyValues();
+        double info[UMFPACK_INFO];
+        Caller::symbolic(static_cast<int>(n), static_cast<int>(n), colStart_.data(), rowIndex_.data(),
+                         values_.data(), &symbolic_, control_, info);
+        factor();
+      }
+
+      ~RefactorUMFPack() override
+      {
+        if (numeric_) {
+          Caller::free_numeric(&numeric_);
+        }
+        if (symbolic_) {
+          Caller::free_symbolic(&symbolic_);
+        }
+      }
+
+      RefactorUMFPack(const RefactorUMFPack&) = delete;
+      RefactorUMFPack& operator=(const RefactorUMFPack&) = delete;
+
+      //! Whether A is the matrix (same object, same pattern size) this solver was built for.
+      bool sameMatrix(const Matrix& A) const
+      {
+        return &A == A_ && A.nonzeroes() == nonzeroes_;
+      }
+
+      //! New numeric factorisation of the current values, with the kept symbolic analysis.
+      void refactor()
+      {
+        copyValues();
+        factor();
+      }
+
+      void apply(X& x, X& b, InverseOperatorResult& res) override
+      {
+        if (b.size() > 0) {
+          double info[UMFPACK_INFO];
+          Caller::solve(UMFPACK_A, colStart_.data(), rowIndex_.data(), values_.data(),
+                        reinterpret_cast<double*>(&x[0]), reinterpret_cast<double*>(&b[0]),
+                        numeric_, control_, info);
+        }
+        res.iterations = 1;
+        res.converged = true;
+      }
+
+      void apply(X& x, X& b, double /* reduction */, InverseOperatorResult& res) override
+      {
+        apply(x, b, res);
+      }
+
+      SolverCategory::Category category() const override
+      {
+        return SolverCategory::sequential;
+      }
+
+    private:
+      void copyValues()
+      {
+        std::size_t k = 0;
+        for (auto row = A_->begin(); row != A_->end(); ++row) {
+          for (auto col = row->begin(); col != row->end(); ++col) {
+            values_[position_[k++]] = (*col)[0][0];
+          }
+        }
+      }
+
+      void factor()
+      {
+        if (numeric_) {
+          Caller::free_numeric(&numeric_);
+        }
+        double info[UMFPACK_INFO];
+        Caller::numeric(colStart_.data(), rowIndex_.data(), values_.data(), symbolic_, &numeric_, control_, info);
+        Caller::report_status(control_, info[UMFPACK_STATUS]);
+      }
+
+      const Matrix* A_;
+      std::size_t nonzeroes_;
+      std::vector<long int> colStart_;
+      std::vector<long int> rowIndex_;
+      std::vector<double> values_;
+      std::vector<long int> position_; //!< BCRS entry -> its place in the column-compressed arrays
+      void* symbolic_ = nullptr;
+      void* numeric_ = nullptr;
+      double control_[UMFPACK_CONTROL];
+    };
+#endif
+
 
 #if HAVE_MPI
   template<class M, class T>
@@ -324,6 +452,37 @@ namespace Dune
           }
         }
       }
+
+      /**
+       * @brief The direct solver of the coarsest level.
+       *
+       * For a sequential hierarchy of scalar double matrices solved with UMFPack, the solver of the
+       * previous update is kept and only refactorised: the coarsest matrix keeps its pattern for the
+       * life of the hierarchy, so its symbolic analysis is done once.
+       */
+      template<class CoarseMatrix>
+      std::shared_ptr<CoarseSolver> coarseDirectSolver(const CoarseMatrix& mat)
+      {
+        using Selector = DirectSolverSelector<CoarseMatrix, X>;
+#if HAVE_SUITESPARSE_UMFPACK
+        if constexpr (std::is_same_v<PI, SequentialInformation>
+                      && std::is_same_v<typename CoarseMatrix::field_type, double>
+                      && CoarseMatrix::block_type::rows == 1 && CoarseMatrix::block_type::cols == 1
+                      && Selector::solver == Selector::umfpack) {
+          if (coarseDirect_ && coarseDirect_->sameMatrix(mat)) {
+            coarseDirect_->refactor();
+          } else {
+            coarseDirect_ = std::make_shared<RefactorUMFPack<CoarseMatrix, X>>(mat);
+          }
+          return coarseDirect_;
+        }
+#endif
+        return std::shared_ptr<CoarseSolver>(Selector::create(mat, false, false));
+      }
+
+#if HAVE_SUITESPARSE_UMFPACK
+      std::shared_ptr<RefactorUMFPack<typename M::matrix_type, X>> coarseDirect_;
+#endif
 
       template<class Block>
       struct GalerkinPlan
@@ -662,7 +821,7 @@ namespace Dune
           }
           else
           {
-            solver_.reset(SolverSelector::create(matrices_->matrices().coarsest()->getmat(), false, false));
+            solver_ = coarseDirectSolver(matrices_->matrices().coarsest()->getmat());
           }
           if(verbosity_>0 && matrices_->parallelInformation().coarsest()->communicator().rank()==0)
             std::cout<< "Using a direct coarse solver (" << SolverSelector::name() << ")" << std::endl;
