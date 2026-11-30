@@ -336,7 +336,11 @@ private:
                  const Evaluation Ktmp = fluidState_.wilsonK_(compIdx, eosRegionIdx);
                  fluidState_.setKvalue(compIdx, Ktmp);
              }
-             const Evaluation& Ltmp = -1.0;
+             // A cell whose last flash was single-phase passes its label on:
+             // the flash then tests its stability directly instead of first
+             // trying a split from Wilson's estimate.
+             const Scalar lastL = lastFlash ? getValue(lastFlash->fluidState().L()) : Scalar{-1};
+             const Evaluation Ltmp = lastL == 0 || lastL == 1 ? lastL : -1.0;
              fluidState_.setLvalue(Ltmp);
          }
 
