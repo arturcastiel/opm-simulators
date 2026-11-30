@@ -485,6 +485,7 @@ list (APPEND TEST_SOURCE_FILES
   tests/models/test_tasklets.cpp
   tests/models/test_tasklets_failure.cpp
   tests/test_ALQState.cpp
+  tests/test_amgthreadsmoothers.cpp
   tests/test_aquifergridutils.cpp
   tests/test_aqantrc_flow_keyword.cpp
   tests/test_blackoil_amg.cpp
@@ -1224,6 +1225,7 @@ list (APPEND PUBLIC_HEADER_FILES
   opm/simulators/aquifers/SupportsFaceTag.hpp
   opm/simulators/linalg/AbstractISTLSolver.hpp
   opm/simulators/linalg/amgcpr.hh
+  opm/simulators/linalg/AmgThreadSmoothers.hpp
   opm/simulators/linalg/BCRSMatrix.hpp
   opm/simulators/linalg/bicgstabsolver.hh
   opm/simulators/linalg/blacklist.hh

@@ -25,6 +25,7 @@
 
 #include <opm/simulators/linalg/PreconditionerFactory.hpp>
 
+#include <opm/simulators/linalg/AmgThreadSmoothers.hpp>
 #include <opm/simulators/linalg/BCRSMatrix.hpp>
 #include <opm/simulators/linalg/BlockVector.hpp>
 #include <opm/simulators/linalg/DILU.hpp>

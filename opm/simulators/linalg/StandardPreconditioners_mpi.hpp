@@ -78,6 +78,24 @@ struct AMGSmootherArgsHelper<ParallelOverlappingILU0<M, V, V, C>>
     }
 };
 
+template <class M, class V>
+struct AMGSmootherArgsHelper<Dune::PartitionedILU0<M, V, V>>
+{
+    static auto args(const PropertyTree& prm)
+    {
+        using Smoother = Dune::PartitionedILU0<M, V, V>;
+        using SmootherArgs = typename Dune::Amg::SmootherTraits<Smoother>::Arguments;
+        SmootherArgs smootherArgs;
+        smootherArgs.iterations = prm.get<int>("iterations", 1);
+        smootherArgs.relaxationFactor = prm.get<double>("relaxation", 1.0);
+        smootherArgs.parts = prm.get<int>("smoother_parts", 8);
+        smootherArgs.columns = prm.get<std::string>("smoother_partition", "columns") == "columns";
+        smootherArgs.inherit = prm.get<std::string>("smoother_coarse_partition", "inherit") == "inherit";
+        smootherArgs.minRows = prm.get<std::size_t>("smoother_min_rows", 0);
+        return smootherArgs;
+    }
+};
+
 // trailing return type with decltype used for detecting existence of setUseFixedOrder member function by overloading the setUseFixedOrder function
 template <typename C>
 auto setUseFixedOrder(C& criterion, bool booleanValue) -> decltype(criterion.setUseFixedOrder(booleanValue))
