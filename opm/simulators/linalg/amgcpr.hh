@@ -589,6 +589,71 @@ namespace Dune
        */
       void mgc(LevelContext& levelContext);
 
+      /**
+       * @brief Pre- or postsmoothing on one level, as Dune's presmooth() and postsmooth().
+       *
+       * On a sequential hierarchy the residual update and the vector operations around the smoother are
+       * split over the OpenMP threads. Each entry is computed as in Dune (the residual row by row with the
+       * blocks' usmv), so the results do not depend on the thread count.
+       */
+      void smoothLevel(LevelContext& levelContext, std::size_t steps, bool pre)
+      {
+        if constexpr (!std::is_same_v<PI, SequentialInformation>) {
+          if (pre) {
+            presmooth(levelContext, steps);
+          } else {
+            postsmooth(levelContext, steps);
+          }
+        } else {
+          auto& lhs = *levelContext.lhs;
+          auto& rhs = *levelContext.rhs;
+          auto& update = *levelContext.update;
+          const auto& mat = levelContext.matrix->getmat();
+          const long n = static_cast<long>(mat.N());
+          const auto residual = [&]() {
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static)
+#endif
+            for (long i = 0; i < n; ++i) {
+              auto& ri = rhs[i];
+              for (auto it = mat[i].begin(); it != mat[i].end(); ++it) {
+                it->usmv(-1.0, lhs[it.index()], ri);
+              }
+            }
+          };
+          const auto zeroLhs = [&]() {
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static)
+#endif
+            for (long i = 0; i < n; ++i) {
+              lhs[i] = 0;
+            }
+          };
+          const auto addToUpdate = [&]() {
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static)
+#endif
+            for (long i = 0; i < n; ++i) {
+              update[i] += lhs[i];
+            }
+          };
+          using Applier = SmootherApplier<Smoother>;
+          for (std::size_t s = 0; s < steps; ++s) {
+            if (pre) {
+              zeroLhs();
+              Applier::preSmooth(*levelContext.smoother, lhs, rhs);
+              addToUpdate();
+              residual();
+            } else {
+              residual();
+              zeroLhs();
+              Applier::postSmooth(*levelContext.smoother, lhs, rhs);
+              addToUpdate();
+            }
+          }
+        }
+      }
+
       void additiveMgc();
 
       /**
@@ -1145,7 +1210,7 @@ namespace Dune
           coarsesolverconverged = false;
       }else{
         // presmoothing
-        presmooth(levelContext, preSteps_);
+        smoothLevel(levelContext, preSteps_, true);
 
 #ifndef DUNE_AMG_NO_COARSEGRIDCORRECTION
         bool processNextLevel = moveToCoarseLevel(levelContext);
@@ -1168,7 +1233,7 @@ namespace Dune
           }
         }
         // postsmoothing
-        postsmooth(levelContext, postSteps_);
+        smoothLevel(levelContext, postSteps_, false);
 
       }
     }
