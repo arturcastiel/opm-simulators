@@ -494,6 +494,87 @@ namespace Dune
       };
       std::vector<GalerkinPlan<typename M::matrix_type::block_type>> galerkinPlans_;
 
+      struct TransferPlan
+      {
+        std::vector<std::size_t> rowStart; //!< coarse row -> its range in fineRows
+        std::vector<std::size_t> fineRows; //!< the fine rows of each coarse row, ascending
+      };
+      std::vector<TransferPlan> transferPlans_;
+
+      /**
+       * @brief Restriction of one level of a sequential hierarchy, split over the OpenMP threads.
+       *
+       * Each coarse entry is the sum of the fine entries of its aggregate, added in ascending order from
+       * zero as in Transfer::restrictVector, so the result is the same bit for bit at any thread count.
+       * The fine rows of each aggregate are found once per hierarchy and kept.
+       */
+      template<class AggregatesMapT>
+      void threadedRestrict(std::size_t level, const AggregatesMapT& aggregates, Range& coarse, const Range& fine)
+      {
+        if (transferPlans_.size() <= level) {
+          transferPlans_.resize(level + 1);
+        }
+        TransferPlan& plan = transferPlans_[level];
+        const std::size_t nf = fine.size();
+        const std::size_t nc = coarse.size();
+        if (plan.rowStart.size() != nc + 1) {
+          plan.rowStart.assign(nc + 1, 0);
+          for (std::size_t r = 0; r < nf; ++r) {
+            if (aggregates[r] != AggregatesMapT::ISOLATED) {
+              ++plan.rowStart[aggregates[r] + 1];
+            }
+          }
+          for (std::size_t c = 0; c < nc; ++c) {
+            plan.rowStart[c + 1] += plan.rowStart[c];
+          }
+          plan.fineRows.assign(plan.rowStart[nc], 0);
+          std::vector<std::size_t> next(plan.rowStart.begin(), plan.rowStart.end() - 1);
+          for (std::size_t r = 0; r < nf; ++r) {
+            if (aggregates[r] != AggregatesMapT::ISOLATED) {
+              plan.fineRows[next[aggregates[r]]++] = r;
+            }
+          }
+        }
+        const long n = static_cast<long>(nc);
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static)
+#endif
+        for (long c = 0; c < n; ++c) {
+          coarse[c] = 0;
+          for (std::size_t k = plan.rowStart[c]; k < plan.rowStart[c + 1]; ++k) {
+            coarse[c] += fine[plan.fineRows[k]];
+          }
+        }
+      }
+
+      /**
+       * @brief Prolongation of one level of a sequential hierarchy, split over the OpenMP threads.
+       *
+       * The coarse update is scaled by the damping factor, then each fine entry is set to zero plus the
+       * value of its aggregate, as in Transfer::prolongateVector after zeroing the fine vector.
+       */
+      template<class AggregatesMapT, class T>
+      void threadedProlongate(const AggregatesMapT& aggregates, Domain& coarse, Domain& fine, T damp)
+      {
+        const long nc = static_cast<long>(coarse.size());
+        const long nf = static_cast<long>(fine.size());
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static)
+#endif
+        for (long c = 0; c < nc; ++c) {
+          coarse[c] *= damp;
+        }
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static)
+#endif
+        for (long i = 0; i < nf; ++i) {
+          fine[i] = 0;
+          if (aggregates[i] != AggregatesMapT::ISOLATED) {
+            fine[i] += coarse[aggregates[i]];
+          }
+        }
+      }
+
       /**
        * @brief Update the coarse solver and the hierarchies.
        */
@@ -987,6 +1068,14 @@ namespace Dune
       typedef std::shared_ptr< Range  >  RangePtr ;
       typedef std::shared_ptr< Domain >  DomainPtr;
 
+      if (std::is_same_v<PI, SequentialInformation> && rhs_ && lhs_ && update_
+          && rhs_->levels() == matrices_->levels()) {
+        // A sequential hierarchy keeps its level vectors from the last application (see post()):
+        // every entry of a coarser level is written in apply() before it is read.
+        *rhs_->finest() = b;
+        *lhs_->finest() = x;
+        *update_->finest() = x;
+      } else {
       // Hierarchy takes ownership of pointers
       RangePtr copy( new Range(b) );
       rhs_.reset( new Hierarchy<Range,A>(copy) );
@@ -998,6 +1087,7 @@ namespace Dune
       matrices_->coarsenVector(*rhs_);
       matrices_->coarsenVector(*lhs_);
       matrices_->coarsenVector(*update_);
+      }
 
       // Preprocess all smoothers
       typedef typename Hierarchy<Smoother,A>::Iterator Iterator;
@@ -1107,10 +1197,15 @@ namespace Dune
         //restrict defect to coarse level right hand side.
         typename Hierarchy<Range,A>::Iterator fineRhs = levelContext.rhs++;
         ++levelContext.pinfo;
+        if constexpr (std::is_same_v<PI, SequentialInformation>) {
+          threadedRestrict(levelContext.level, *(*levelContext.aggregates), *levelContext.rhs,
+                           static_cast<const Range&>(*fineRhs));
+        } else {
         Transfer<typename OperatorHierarchy::AggregatesMap::AggregateDescriptor,Range,ParallelInformation>
         ::restrictVector(*(*levelContext.aggregates),
                          *levelContext.rhs, static_cast<const Range&>(*fineRhs),
                          *levelContext.pinfo);
+        }
       }
 
       if(processNextLevel) {
@@ -1160,6 +1255,9 @@ namespace Dune
                            levelContext.lhs.getRedistributed(),
                            matrices_->getProlongationDampingFactor(),
                            *levelContext.pinfo, *levelContext.redist);
+      }else if constexpr (std::is_same_v<PI, SequentialInformation>) {
+        threadedProlongate(*(*levelContext.aggregates), *levelContext.update, *levelContext.lhs,
+                           matrices_->getProlongationDampingFactor());
       }else{
         *levelContext.lhs=0;
         Transfer<typename OperatorHierarchy::AggregatesMap::AggregateDescriptor,Range,ParallelInformation>
@@ -1174,7 +1272,19 @@ namespace Dune
         --levelContext.rhs;
       }
 
-      *levelContext.update += *levelContext.lhs;
+      if constexpr (std::is_same_v<PI, SequentialInformation>) {
+        auto& update = *levelContext.update;
+        const auto& lhs = *levelContext.lhs;
+        const long n = static_cast<long>(update.size());
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static)
+#endif
+        for (long i = 0; i < n; ++i) {
+          update[i] += lhs[i];
+        }
+      } else {
+        *levelContext.update += *levelContext.lhs;
+      }
     }
 
     template<class M, class X, class S, class PI, class A>
@@ -1306,12 +1416,14 @@ namespace Dune
             smoother->post(*lhs);
         smoother->post(*lhs);
       }
+      if constexpr (!std::is_same_v<PI, SequentialInformation>) {
       //delete &(*lhs_->finest());
       lhs_.reset();
       //delete &(*update_->finest());
       update_.reset();
       //delete &(*rhs_->finest());
       rhs_.reset();
+      }
     }
 
     template<class M, class X, class S, class PI, class A>
