@@ -53,6 +53,7 @@
 
 #include <array>
 #include <iterator>
+#include <limits>
 #include <optional>
 #include <string>
 #include <type_traits>
@@ -170,6 +171,8 @@ public:
         //! What the flash may use of the cell's last flash; all off by default
         //! and where the switches are not registered.
         typename FlashMemoryTraits::MemoryOptions memory{};
+        //! Keep the cell's last flash where its inputs are bitwise the same.
+        bool reuseUnchanged = false;
 
         static FlashSettings fromParameters()
         {
@@ -181,6 +184,7 @@ public:
             settings.memory.reuse = settings.memory.predict
                 && Parameters::Get<Parameters::FlashReuseDerivatives>(false);
             settings.memory.phase_memory = Parameters::Get<Parameters::FlashPhaseMemory>(false);
+            settings.reuseUnchanged = Parameters::Get<Parameters::FlashReuseUnchanged>(false);
             return settings;
         }
     };
@@ -208,7 +212,7 @@ public:
         updatePhaseProperties_(problem, priVars, globalIdx, timeIdx,
                                hint, hint, problem.pvtRegionIndex(elemCtx, dofIdx, timeIdx),
                                problem.materialLawParams(elemCtx, dofIdx, timeIdx), paramCache,
-                               FlashSettings::fromParameters());
+                               FlashSettings::fromParameters(), /*mayKeepLastFlash=*/false);
 
         const Scalar rockCompressibility = problem.rockCompressibility(elemCtx, dofIdx, timeIdx);
         updatePorosity_(priVars, timeIdx, problem.porosity(elemCtx, dofIdx, timeIdx),
@@ -234,7 +238,9 @@ public:
      *        an element context.
      *
      * With warmStartFlash, the flash starts from the result of the previous
-     * update of this object if that was two-phase.
+     * update of this object if that was two-phase. With that and the
+     * reuseUnchanged setting, that result is kept without a flash if the
+     * flash inputs are bitwise the same.
      */
     template <class Problem, class PrimaryVariables>
     void update(const Problem& problem,
@@ -250,7 +256,12 @@ public:
 
         this->extrusionFactor_ = problem.extrusionFactor();
         const Scalar T = problem.temperature(globalIdx, timeIdx);
-        fluidState_.setTemperature(Toolbox::createConstant(T));
+        const Evaluation temperature = Toolbox::createConstant(T);
+        // The temperature is compared before it is set, the pressure and the
+        // composition in updatePhaseProperties_().
+        const bool mayKeepLastFlash = flashSettings.reuseUnchanged && warmStartFlash
+            && lastFlashTimeIdx_ == timeIdx && fluidState_.temperature(0) == temperature;
+        fluidState_.setTemperature(temperature);
 
         // Reuse the previous flash only if it was two-phase: from a single-phase
         // result the stability test would start with K-values that can be
@@ -263,7 +274,8 @@ public:
         updatePhaseProperties_(problem, priVars, globalIdx, timeIdx, hint,
                                warmStartFlash ? this : nullptr,
                                problem.pvtRegionIndex(globalIdx),
-                               problem.materialLawParams(globalIdx), paramCache, flashSettings);
+                               problem.materialLawParams(globalIdx), paramCache, flashSettings,
+                               mayKeepLastFlash);
 
         const Scalar rockCompressibility = problem.rockCompressibility(globalIdx);
         updatePorosity_(priVars, timeIdx, problem.porosity(globalIdx, timeIdx), rockCompressibility,
@@ -284,7 +296,8 @@ private:
                                 unsigned pvtRegionIdx,
                                 const MaterialLawParams& materialParams,
                                 ParameterCache& paramCache,
-                                const FlashSettings& flashSettings)
+                                const FlashSettings& flashSettings,
+                                bool mayKeepLastFlash)
     {
         const unsigned eosRegionIdx = problem.eosRegionIndex(globalIdx);
         const Scalar flashTolerance = flashSettings.tolerance;
@@ -314,16 +327,31 @@ private:
             z /= sumz;
         }
 
+        Evaluation p = priVars.makeEvaluation(pressure0Idx, timeIdx);
+
+        // The cell's last flash is the answer again where the pressure and
+        // the composition, values and derivatives, are bitwise those it was
+        // given (and the temperature, see update()).
+        bool keepLastFlash = mayKeepLastFlash;
+        for (int phaseIdx = 0; keepLastFlash && phaseIdx < numPhases; ++phaseIdx) {
+            keepLastFlash = fluidState_.pressure(phaseIdx) == p;
+        }
+        for (unsigned compIdx = 0; keepLastFlash && compIdx < numComponents; ++compIdx) {
+            keepLastFlash = fluidState_.moleFraction(compIdx) == z[compIdx];
+        }
+
         for (unsigned compIdx = 0; compIdx < numComponents; ++compIdx) {
             fluidState_.setMoleFraction(compIdx, z[compIdx]);
         }
 
-        Evaluation p = priVars.makeEvaluation(pressure0Idx, timeIdx);
         for (int phaseIdx = 0; phaseIdx < numPhases; ++phaseIdx) {
             fluidState_.setPressure(phaseIdx, p);
         }
 
-        if (hint) {
+        if (keepLastFlash) {
+            // K, L and the phase compositions are those of the last flash.
+        }
+        else if (hint) {
              for (unsigned compIdx = 0; compIdx < numComponents; ++compIdx) {
                  const Evaluation& Ktmp = hint->fluidState().K(compIdx);
                  fluidState_.setKvalue(compIdx, Ktmp);
@@ -353,10 +381,14 @@ private:
         }
         // lastFlash, the cell's last flash, whose memory this flash may use,
         // can be this object: its memory is copied before it is rewritten.
-        bool flashed = false;
+        // A flash that throws leaves no last flash to keep.
+        bool flashed = keepLastFlash;
+        if (!keepLastFlash) {
+            lastFlashTimeIdx_ = noFlash;
+        }
         if constexpr (FlashMemoryTraits::available) {
             const auto& memoryOptions = flashSettings.memory;
-            if (memoryOptions.predict || memoryOptions.phase_memory) {
+            if (!flashed && (memoryOptions.predict || memoryOptions.phase_memory)) {
                 const std::optional<FlashMemory> lastMemory =
                     lastFlash ? std::optional<FlashMemory>(lastFlash->flashMemory_) : std::nullopt;
                 FlashSolver::solve(fluidState_, lastMemory ? &*lastMemory : nullptr,
@@ -369,6 +401,7 @@ private:
             FlashSolver::solve(fluidState_, ptFlashMethod, flashTolerance, eosRegionIdx,
                                flashVerbosity);
         }
+        lastFlashTimeIdx_ = timeIdx;
 
         if (flashVerbosity >= 5) {
             std::string phaseCompositions;
@@ -562,8 +595,13 @@ public:
     { return porosity_; }
 
 private:
+    static constexpr unsigned noFlash = std::numeric_limits<unsigned>::max();
+
     //! What the next flash of this cell may use of this one.
     FlashMemory flashMemory_;
+    //! The time level of the primary variables of the last flash of
+    //! fluidState_, noFlash before the first one and after one that threw.
+    unsigned lastFlashTimeIdx_{noFlash};
     bool hasHydrocarbon_{true};
     DimMatrix intrinsicPerm_;
     FluidState fluidState_;

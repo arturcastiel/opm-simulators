@@ -254,6 +254,9 @@ public:
         Parameters::Register<Parameters::FlashPhaseMemory>
             ("Skip the stability test of a single-phase cell whose last test was decisive "
              "and whose state has hardly changed since");
+        Parameters::Register<Parameters::FlashReuseUnchanged>
+            ("Keep a cell's last flash, without flashing again, when its pressure, "
+             "temperature and composition are bitwise those of that flash");
 
         Parameters::SetDefault<Parameters::FlashTolerance<Scalar>>(1.e-8);
         Parameters::SetDefault<Parameters::EnableIntensiveQuantityCache>(true);

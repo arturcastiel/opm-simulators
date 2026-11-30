@@ -51,6 +51,10 @@ struct FlashReuseDerivatives { static constexpr bool value = false; };
 //! and whose state has hardly changed since
 struct FlashPhaseMemory { static constexpr bool value = false; };
 
+//! Keep a cell's last flash when its pressure, temperature and composition
+//! are bitwise those of that flash
+struct FlashReuseUnchanged { static constexpr bool value = false; };
+
 } // namespace Opm::Parameters
 
 #endif
