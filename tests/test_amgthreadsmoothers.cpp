@@ -209,3 +209,61 @@ BOOST_AUTO_TEST_CASE(PartsAreSeqILUOfTheBlockDiagonal)
         BOOST_CHECK(sameBits(v, vRef));
     }
 }
+
+BOOST_AUTO_TEST_CASE(ThreadJacobiIsSeqJacBitForBit)
+{
+    const Matrix A = makeMatrix(wellPattern());
+    const Vector d = makeVector(A.N());
+    for (const int iterations : {1, 3}) {
+        for (const double w : {1.0, 0.7}) {
+            Vector vRef(A.N());
+            vRef = 0.0;
+            Dune::SeqJac<Matrix, Vector, Vector> ref(A, iterations, w);
+            ref.apply(vRef, d);
+            for (const int threads : {1, 4}) {
+                setThreads(threads);
+                Dune::ThreadJacobi<Matrix, Vector, Vector> jac(A, iterations, w);
+                Vector v(A.N());
+                v = 0.0;
+                jac.apply(v, d);
+                BOOST_CHECK(sameBits(v, vRef));
+                Vector z(A.N());
+                z = 1.0; // overwritten
+                jac.applyFromZero(z, d);
+                BOOST_CHECK(sameBits(z, vRef));
+            }
+        }
+    }
+}
+
+BOOST_AUTO_TEST_CASE(ThreadJacobiSeesValuesChangedInPlace)
+{
+    Matrix A = makeMatrix(wellPattern());
+    const Vector d = makeVector(A.N());
+    Dune::SeqJac<Matrix, Vector, Vector> ref(A, 1, 1.0);
+    Dune::ThreadJacobi<Matrix, Vector, Vector> jac(A, 1, 1.0);
+    for (std::size_t i = 0; i < A.N(); ++i) {
+        A[i][i] *= 1.5 + 0.01 * (i % 3);
+    }
+    Vector vRef(A.N()), v(A.N());
+    vRef = 0.0;
+    ref.apply(vRef, d);
+    jac.applyFromZero(v, d);
+    BOOST_CHECK(sameBits(v, vRef));
+}
+
+BOOST_AUTO_TEST_CASE(L1JacobiUsesTheL1Diagonal)
+{
+    const Matrix A = makeMatrix(wellPattern());
+    const Vector d = makeVector(A.N());
+    Dune::ThreadJacobi<Matrix, Vector, Vector, true> jac(A, 1, 1.0);
+    Vector v(A.N());
+    jac.applyFromZero(v, d);
+    for (std::size_t i = 0; i < A.N(); ++i) {
+        double l1 = 0.0;
+        for (auto it = A[i].begin(); it != A[i].end(); ++it) {
+            l1 += it.index() == i ? (*it)[0][0] : std::abs((*it)[0][0]);
+        }
+        BOOST_CHECK_CLOSE(v[i][0], d[i][0] / l1, 1e-12);
+    }
+}

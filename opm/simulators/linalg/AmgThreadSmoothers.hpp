@@ -336,6 +336,135 @@ private:
     std::vector<Part> parts_;
 };
 
+/*! \brief Damped Jacobi over the OpenMP threads.
+ *
+ *  Each sweep is that of Dune::SeqJac (the residual of a row summed over its columns in order, the
+ *  diagonal block solved, the update scaled by the relaxation factor), computed row by row in parallel
+ *  loops, so the result is that of Dune::SeqJac bit for bit at any thread count. As SeqJac it reads the
+ *  matrix at each application, so it sees the current values of a matrix updated in place. With L1
+ *  each diagonal entry gets the absolute sum of the other blocks' entries of its row added (the l1
+ *  diagonal, computed at construction), which makes the sweep convergent for any symmetric positive
+ *  definite matrix.
+ */
+template <class M, class X, class Y, bool L1 = false>
+class ThreadJacobi : public Preconditioner<X, Y>
+{
+public:
+    using matrix_type = M;
+    using domain_type = X;
+    using range_type = Y;
+    using field_type = typename X::field_type;
+    using block_type = typename M::block_type;
+    using real_field_type = typename FieldTraits<field_type>::real_type;
+
+    ThreadJacobi(const M& A, const int iterations, const real_field_type w)
+        : A_(A)
+        , n_(iterations)
+        , w_(w)
+    {
+        const long n = static_cast<long>(A_.N());
+        diag_.resize(n);
+        if constexpr (L1) {
+            l1_.resize(n);
+        }
+        bool ok = true;
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) reduction(&& : ok)
+#endif
+        for (long i = 0; i < n; ++i) {
+            const auto d = A_[i].find(i);
+            if (d == A_[i].end()) {
+                ok = false;
+                continue;
+            }
+            diag_[i] = &(*d);
+            if constexpr (L1) {
+                l1_[i] = *d;
+                for (auto it = A_[i].begin(); it != A_[i].end(); ++it) {
+                    if (it.index() != static_cast<std::size_t>(i)) {
+                        for (int r = 0; r < block_type::rows; ++r) {
+                            for (int c = 0; c < block_type::cols; ++c) {
+                                l1_[i][r][r] += std::abs((*it)[r][c]);
+                            }
+                        }
+                    }
+                }
+                diag_[i] = &l1_[i];
+            }
+        }
+        if (!ok) {
+            DUNE_THROW(ISTLError, "ThreadJacobi: diagonal entry missing");
+        }
+    }
+
+    void pre(X&, Y&) override {}
+    void post(X&) override {}
+
+    //! \brief n sweeps starting from v.
+    void apply(X& v, const Y& d) override
+    {
+        for (int s = 0; s < n_; ++s) {
+            sweep(v, d);
+        }
+    }
+
+    /*! \brief n sweeps starting from v = 0 (v is overwritten): the first sweep skips the products with
+     *  the zero start, which do not change the sums, and adds its update to zero, as SeqJac does.
+     */
+    void applyFromZero(X& v, const Y& d)
+    {
+        const long n = static_cast<long>(A_.N());
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static)
+#endif
+        for (long i = 0; i < n; ++i) {
+            typename Y::block_type rhs(d[i]);
+            typename X::block_type vi;
+            diag_[i]->solve(vi, rhs);
+            v[i] = 0;
+            v[i].axpy(w_, vi);
+        }
+        for (int s = 1; s < n_; ++s) {
+            sweep(v, d);
+        }
+    }
+
+    SolverCategory::Category category() const override
+    {
+        return SolverCategory::sequential;
+    }
+
+private:
+    void sweep(X& x, const Y& b)
+    {
+        const long n = static_cast<long>(A_.N());
+        tmp_.resize(A_.N());
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static)
+#endif
+        for (long i = 0; i < n; ++i) {
+            typename Y::block_type rhs(b[i]);
+            for (auto it = A_[i].begin(); it != A_[i].end(); ++it) {
+                it->mmv(x[it.index()], rhs);
+            }
+            diag_[i]->solve(tmp_[i], rhs);
+        }
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static)
+#endif
+        for (long i = 0; i < n; ++i) {
+            x[i].axpy(w_, tmp_[i]);
+        }
+    }
+
+    const M& A_;
+    int n_;
+    real_field_type w_;
+    std::vector<const block_type*> diag_; //!< the diagonal blocks of A (L1: of l1_)
+    std::vector<block_type> l1_;
+    X tmp_;
+};
+
 namespace Amg
 {
 
@@ -413,6 +542,37 @@ namespace Amg
         {
             return std::make_shared<PartitionedILU0<M, X, Y>>(args.getMatrix(), args.partOf(), args.parts(),
                                                               args.getArgs().relaxationFactor);
+        }
+    };
+
+    template <class M, class X, class Y, bool L1>
+    struct ConstructionTraits<ThreadJacobi<M, X, Y, L1>>
+    {
+        using Arguments = DefaultConstructionArgs<ThreadJacobi<M, X, Y, L1>>;
+
+        static std::shared_ptr<ThreadJacobi<M, X, Y, L1>> construct(Arguments& args)
+        {
+            return std::make_shared<ThreadJacobi<M, X, Y, L1>>(args.getMatrix(), args.getArgs().iterations,
+                                                               args.getArgs().relaxationFactor);
+        }
+    };
+
+    //! In the AMG cycle the update is zero before each smoothing step (presmooth, postsmooth).
+    template <class M, class X, class Y, bool L1>
+    struct SmootherApplier<ThreadJacobi<M, X, Y, L1>>
+    {
+        using Smoother = ThreadJacobi<M, X, Y, L1>;
+        using Range = typename Smoother::range_type;
+        using Domain = typename Smoother::domain_type;
+
+        static void preSmooth(Smoother& smoother, Domain& v, const Range& d)
+        {
+            smoother.applyFromZero(v, d);
+        }
+
+        static void postSmooth(Smoother& smoother, Domain& v, const Range& d)
+        {
+            smoother.applyFromZero(v, d);
         }
     };
 

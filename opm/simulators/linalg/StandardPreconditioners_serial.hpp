@@ -166,6 +166,12 @@ struct StandardPreconditioners<Operator, Dune::Amg::SequentialInformation, typen
                 } else if (smoother == "tbilu0") {
                     using Smoother = PartitionedILU0<M, V, V>;
                     return AMGHelper<O, C, M, V>::template makeAmgPreconditioner<Smoother>(op, prm);
+                } else if (smoother == "tjac") {
+                    using Smoother = ThreadJacobi<M, V, V>;
+                    return AMGHelper<O, C, M, V>::template makeAmgPreconditioner<Smoother>(op, prm);
+                } else if (smoother == "tl1jac") {
+                    using Smoother = ThreadJacobi<M, V, V, true>;
+                    return AMGHelper<O, C, M, V>::template makeAmgPreconditioner<Smoother>(op, prm);
                 } else if (smoother == "sor") {
                     using Smoother = SeqSOR<M, V, V>;
                     return AMGHelper<O, C, M, V>::template makeAmgPreconditioner<Smoother>(op, prm);
