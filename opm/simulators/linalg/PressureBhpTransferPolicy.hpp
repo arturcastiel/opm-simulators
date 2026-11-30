@@ -178,11 +178,16 @@ namespace Opm
         OPM_TIMEBLOCK(calculateCoarseEntries);
         const auto& fineMatrix = fineOperator.getmat();
         *coarseLevelMatrix_ = 0;
-        auto rowCoarse = coarseLevelMatrix_->begin();
-        for (auto row = fineMatrix.begin(), rowEnd = fineMatrix.end(); row != rowEnd; ++row, ++rowCoarse) {
-            assert(row.index() == rowCoarse.index());
-            auto entryCoarse = rowCoarse->begin();
-            for (auto entry = row->begin(), entryEnd = row->end(); entry != entryEnd; ++entry, ++entryCoarse) {
+        // The rows are independent: split them over the OpenMP threads.
+        const long numRows = static_cast<long>(fineMatrix.N());
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static)
+#endif
+        for (long r = 0; r < numRows; ++r) {
+            const auto& row = fineMatrix[r];
+            auto& rowCoarse = (*coarseLevelMatrix_)[r];
+            auto entryCoarse = rowCoarse.begin();
+            for (auto entry = row.begin(), entryEnd = row.end(); entry != entryEnd; ++entry, ++entryCoarse) {
                 assert(entry.index() == entryCoarse.index());
                 Scalar matrix_el = 0;
                 if (transpose) {
@@ -191,7 +196,7 @@ namespace Opm
                         matrix_el += (*entry)[pressure_var_index_][i] * bw[i];
                     }
                 } else {
-                    const auto& bw = weights_[row.index()];
+                    const auto& bw = weights_[r];
                     for (std::size_t i = 0; i < bw.size(); ++i) {
                         matrix_el += (*entry)[i][pressure_var_index_] * bw[i];
                     }
@@ -221,10 +226,6 @@ namespace Opm
             const bool contract_d_diagonal = (diagonal == "contract_d");
             fineOperator.addWellPressureEquations(*coarseLevelMatrix_, weights_,
                                                   use_well_weights, contract_d_diagonal);
-#ifndef NDEBUG
-            std::advance(rowCoarse, fineOperator.getNumberOfExtraEquations());
-            assert(rowCoarse == coarseLevelMatrix_->end());
-#endif
 
         }
     }
@@ -236,19 +237,22 @@ namespace Opm
         // Set coarse vector to zero
         this->rhs_ = 0;
 
-        auto end = fine.end(), begin = fine.begin();
-
-        for (auto block = begin; block != end; ++block) {
-            const auto& bw = weights_[block.index()];
+        const long n = static_cast<long>(fine.size());
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static)
+#endif
+        for (long b = 0; b < n; ++b) {
+            const auto& block = fine[b];
+            const auto& bw = weights_[b];
             Scalar rhs_el = 0.0;
             if (transpose) {
-                rhs_el = (*block)[pressure_var_index_];
+                rhs_el = block[pressure_var_index_];
             } else {
-                for (std::size_t i = 0; i < block->size(); ++i) {
-                    rhs_el += (*block)[i] * bw[i];
+                for (std::size_t i = 0; i < block.size(); ++i) {
+                    rhs_el += block[i] * bw[i];
                 }
             }
-            this->rhs_[block - begin] = rhs_el;
+            this->rhs_[b] = rhs_el;
         }
 
         this->lhs_ = 0;
@@ -258,16 +262,19 @@ namespace Opm
     {
         OPM_TIMEBLOCK(moveToFineLevel);
         //NB we iterate over fine assumming welldofs is at the end
-        auto end = fine.end(), begin = fine.begin();
-
-        for (auto block = begin; block != end; ++block) {
+        const long n = static_cast<long>(fine.size());
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static)
+#endif
+        for (long b = 0; b < n; ++b) {
+            auto& block = fine[b];
             if (transpose) {
-                const auto& bw = weights_[block.index()];
-                for (std::size_t i = 0; i < block->size(); ++i) {
-                    (*block)[i] = this->lhs_[block - begin][0] * bw[i];
+                const auto& bw = weights_[b];
+                for (std::size_t i = 0; i < block.size(); ++i) {
+                    block[i] = this->lhs_[b][0] * bw[i];
                 }
             } else {
-                (*block)[pressure_var_index_] = this->lhs_[block - begin][0];
+                block[pressure_var_index_] = this->lhs_[b][0];
             }
         }
     }
