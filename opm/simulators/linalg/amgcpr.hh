@@ -22,7 +22,10 @@
 #include <dune/common/typetraits.hh>
 #include <dune/common/exceptions.hh>
 
+#include <cstddef>
 #include <memory>
+#include <type_traits>
+#include <vector>
 
 namespace Dune
 {
@@ -228,11 +231,15 @@ namespace Dune
         }
 #endif
 
-        for(; matrix!=coarsestMatrix; ++aggregatesMap) {
+        for(std::size_t level = 0; matrix!=coarsestMatrix; ++aggregatesMap, ++level) {
           const Matrix& fine = (matrix.isRedistributed() ? matrix.getRedistributed() : *matrix).getmat();
           ++matrix;
           ++info;
           ++redistInfo;
+          if constexpr (std::is_same_v<PI, SequentialInformation>) {
+            threadedGalerkinProduct(level, fine, *(*aggregatesMap), const_cast<Matrix&>(matrix->getmat()));
+            continue;
+          }
           productBuilder.calculate(fine, *(*aggregatesMap), const_cast<Matrix&>(matrix->getmat()), *info, copyFlags);
 #if HAVE_MPI
           if(matrix.isRedistributed()) {
@@ -244,6 +251,89 @@ namespace Dune
 #endif
         }
       }
+
+      /**
+       * @brief The Galerkin product of one level of a sequential hierarchy, split over the OpenMP threads.
+       *
+       * Each thread computes whole coarse rows. A coarse entry sums the entries of the fine rows of its
+       * aggregate in the order of BaseGalerkinProduct::calculate (fine rows ascending, then columns in the
+       * order of the row), so the coarse matrix is the same bit for bit at any thread count. The map from
+       * fine entries to coarse entries is found once per hierarchy and kept.
+       */
+      template<class Matrix, class AggregatesMapT>
+      void threadedGalerkinProduct(std::size_t level, const Matrix& fine,
+                                   const AggregatesMapT& aggregates, Matrix& coarse)
+      {
+        using Block = typename Matrix::block_type;
+        const auto isolated = AggregatesMapT::ISOLATED;
+        if (galerkinPlans_.size() <= level) {
+          galerkinPlans_.resize(level + 1);
+        }
+        GalerkinPlan<Block>& plan = galerkinPlans_[level];
+        const std::size_t nf = fine.N();
+        const std::size_t nc = coarse.N();
+        if (plan.rowStart.size() != nc + 1 || plan.entryStart.size() != nf + 1) {
+          plan.rowStart.assign(nc + 1, 0);
+          for (std::size_t r = 0; r < nf; ++r) {
+            if (aggregates[r] != isolated) {
+              ++plan.rowStart[aggregates[r] + 1];
+            }
+          }
+          for (std::size_t c = 0; c < nc; ++c) {
+            plan.rowStart[c + 1] += plan.rowStart[c];
+          }
+          plan.fineRows.assign(plan.rowStart[nc], 0);
+          std::vector<std::size_t> next(plan.rowStart.begin(), plan.rowStart.end() - 1);
+          plan.entryStart.assign(nf + 1, 0);
+          plan.target.clear();
+          for (std::size_t r = 0; r < nf; ++r) {
+            const bool rowIn = aggregates[r] != isolated;
+            if (rowIn) {
+              plan.fineRows[next[aggregates[r]]++] = r;
+            }
+            for (auto col = fine[r].begin(); col != fine[r].end(); ++col) {
+              Block* t = nullptr;
+              if (rowIn && aggregates[col.index()] != isolated) {
+                auto it = coarse[aggregates[r]].find(aggregates[col.index()]);
+                if (it == coarse[aggregates[r]].end()) {
+                  DUNE_THROW(ISTLError, "Galerkin product: coarse entry missing");
+                }
+                t = &(*it);
+              }
+              plan.target.push_back(t);
+            }
+            plan.entryStart[r + 1] = plan.target.size();
+          }
+        }
+        const long n = static_cast<long>(nc);
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static)
+#endif
+        for (long c = 0; c < n; ++c) {
+          for (auto it = coarse[c].begin(); it != coarse[c].end(); ++it) {
+            *it = 0;
+          }
+          for (std::size_t k = plan.rowStart[c]; k < plan.rowStart[c + 1]; ++k) {
+            const std::size_t r = plan.fineRows[k];
+            std::size_t e = plan.entryStart[r];
+            for (auto col = fine[r].begin(); col != fine[r].end(); ++col, ++e) {
+              if (Block* t = plan.target[e]) {
+                *t += *col;
+              }
+            }
+          }
+        }
+      }
+
+      template<class Block>
+      struct GalerkinPlan
+      {
+        std::vector<std::size_t> rowStart;   //!< coarse row -> its range in fineRows
+        std::vector<std::size_t> fineRows;   //!< the fine rows of each coarse row, ascending
+        std::vector<std::size_t> entryStart; //!< fine row -> its first entry in target
+        std::vector<Block*> target;          //!< fine entry -> coarse entry (nullptr: isolated)
+      };
+      std::vector<GalerkinPlan<typename M::matrix_type::block_type>> galerkinPlans_;
 
       /**
        * @brief Update the coarse solver and the hierarchies.
