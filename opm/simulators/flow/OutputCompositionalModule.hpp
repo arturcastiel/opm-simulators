@@ -69,6 +69,18 @@
 
 namespace Opm {
 
+/// The work of the saturation pressures (PSAT) of a compositional run's
+/// restart output so far: the time of the searches, summed over threads, the
+/// outputs that computed them, and the cells searched and those whose last
+/// answer was reused.
+struct CompositionalSaturationPressureTiming
+{
+    double seconds{0.0};
+    std::size_t outputs{0};
+    std::size_t searches{0};
+    std::size_t reused{0};
+};
+
 // forward declaration
 template <class TypeTag>
 class EcfvDiscretization;
@@ -739,17 +751,7 @@ public:
         this->assignSaturationPressure_(globalDofIdx, intQuants);
     }
 
-    /// The work of the saturation pressures (PSAT) of the restart output so
-    /// far: the time of the searches, summed over threads, the outputs that
-    /// computed them, and the cells searched and those whose last answer was
-    /// reused.
-    struct SaturationPressureTiming
-    {
-        double seconds{0.0};
-        std::size_t outputs{0};
-        std::size_t searches{0};
-        std::size_t reused{0};
-    };
+    using SaturationPressureTiming = CompositionalSaturationPressureTiming;
 
     const SaturationPressureTiming& saturationPressureTiming() const
     { return this->saturationPressureTiming_; }
