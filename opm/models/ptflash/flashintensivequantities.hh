@@ -39,6 +39,9 @@
 #include <opm/material/common/MathToolbox.hpp>
 #include <opm/material/common/Valgrind.hpp>
 #include <opm/material/constraintsolvers/PTFlashMethod.hpp>
+#if defined(OPM_FLASH_STATISTICS)
+#include <opm/material/constraintsolvers/FlashStatistics.hpp>
+#endif
 #include <opm/material/fluidstates/CompositionalFluidState.hpp>
 
 #include <opm/models/common/energymodule.hh>
@@ -84,6 +87,36 @@ struct FlashSolverMemory<FlashSolver,
     using Memory = typename FlashSolver::Memory;
     using MemoryOptions = typename FlashSolver::MemoryOptions;
 };
+
+#if defined(OPM_FLASH_STATISTICS)
+//! The flashes of the property updates of one thread since the last reset(),
+//! by how they started and how much work they took, for benchmarks.
+struct FlashUpdateTally
+{
+    long flashes = 0;
+    long warm = 0;          //!< started from the cell's last two-phase answer
+    long predicted = 0;     //!< of these, from the prediction along the change of the state
+    long firstCheck = 0;    //!< warm starts accepted by their first fugacity check
+    long warmSsi = 0;       //!< substitution steps of the warm starts
+    long warmNewton = 0;    //!< Newton steps of the warm starts
+    long warmStability = 0; //!< stability tests of the warm starts
+    long otherSsi = 0;      //!< substitution steps of the other flashes
+    long otherNewton = 0;
+    long otherStability = 0;
+    long twoPhase = 0;      //!< two-phase results
+
+    static FlashUpdateTally& get()
+    {
+        static thread_local FlashUpdateTally tally;
+        return tally;
+    }
+
+    void reset()
+    {
+        *this = FlashUpdateTally{};
+    }
+};
+#endif
 
 } // namespace detail
 
@@ -400,6 +433,9 @@ private:
                 flashed = true;
             }
         }
+#if defined(OPM_FLASH_STATISTICS)
+        const FlashStatistics before = FlashStatistics::get();
+#endif
         if constexpr (flashCanPredict) {
             // From the first-order prediction of the cell's last two-phase
             // answer, which the flash checks with the fugacities at the new
@@ -414,6 +450,31 @@ private:
             FlashSolver::solve(fluidState_, ptFlashMethod, flashTolerance, eosRegionIdx,
                                flashVerbosity);
         }
+#if defined(OPM_FLASH_STATISTICS)
+        {
+            const FlashStatistics& after = FlashStatistics::get();
+            auto& tally = detail::FlashUpdateTally::get();
+            const long ssi = after.ssiIterations - before.ssiIterations;
+            const long newton = after.newtonIterations - before.newtonIterations;
+            const long stability = after.stabilityTests - before.stabilityTests;
+            ++tally.flashes;
+            if (hint) {
+                ++tally.warm;
+                tally.predicted += after.predictedStarts - before.predictedStarts;
+                tally.firstCheck += ssi == 1 && newton == 0 && stability == 0;
+                tally.warmSsi += ssi;
+                tally.warmNewton += newton;
+                tally.warmStability += stability;
+            }
+            else {
+                tally.otherSsi += ssi;
+                tally.otherNewton += newton;
+                tally.otherStability += stability;
+            }
+            const Scalar L = getValue(fluidState_.L());
+            tally.twoPhase += L > 0 && L < 1;
+        }
+#endif
 
         if (flashVerbosity >= 5) {
             std::string phaseCompositions;
