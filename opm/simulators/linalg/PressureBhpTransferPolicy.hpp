@@ -105,6 +105,8 @@ namespace Opm
         using ParentType = Dune::Amg::LevelTransferPolicyCpr<FineOperator, CoarseOperator>;
         using ParallelInformation = Communication;
         using FineVectorType= typename FineOperator::domain_type;
+        //! moveToFineLevel() writes the correction to the pressure component only
+        static constexpr bool correctsPressureOnly = !transpose;
 
     public:
         PressureBhpTransferPolicy(const Communication& comm,
