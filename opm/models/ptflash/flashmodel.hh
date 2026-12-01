@@ -254,6 +254,9 @@ public:
         Parameters::Register<Parameters::FlashPhaseMemory>
             ("Skip the stability test of a single-phase cell whose last test was decisive "
              "and whose state has hardly changed since");
+        Parameters::Register<Parameters::FlashWarmStabilityTrials>
+            ("Start the stability trials of a single-phase cell at the stationary points "
+             "they reached in the cell's last test");
 
         Parameters::SetDefault<Parameters::FlashTolerance<Scalar>>(1.e-8);
         Parameters::SetDefault<Parameters::EnableIntensiveQuantityCache>(true);

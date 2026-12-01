@@ -51,6 +51,10 @@ struct FlashReuseDerivatives { static constexpr bool value = false; };
 //! and whose state has hardly changed since
 struct FlashPhaseMemory { static constexpr bool value = false; };
 
+//! Start the stability trials of a single-phase cell at the stationary points
+//! they reached in the cell's last test
+struct FlashWarmStabilityTrials { static constexpr bool value = false; };
+
 } // namespace Opm::Parameters
 
 #endif

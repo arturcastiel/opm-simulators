@@ -72,6 +72,7 @@ struct FlashSolverMemory
         bool predict = false;
         bool reuse = false;
         bool phase_memory = false;
+        bool warm_trials = false;
     };
 };
 
@@ -181,6 +182,8 @@ public:
             settings.memory.reuse = settings.memory.predict
                 && Parameters::Get<Parameters::FlashReuseDerivatives>(false);
             settings.memory.phase_memory = Parameters::Get<Parameters::FlashPhaseMemory>(false);
+            settings.memory.warm_trials
+                = Parameters::Get<Parameters::FlashWarmStabilityTrials>(false);
             return settings;
         }
     };
@@ -366,7 +369,8 @@ private:
         bool flashed = false;
         if constexpr (FlashMemoryTraits::available) {
             const auto& memoryOptions = flashSettings.memory;
-            if (memoryOptions.predict || memoryOptions.phase_memory) {
+            if (memoryOptions.predict || memoryOptions.phase_memory
+                || memoryOptions.warm_trials) {
                 const std::optional<FlashMemory> lastMemory =
                     lastFlash ? std::optional<FlashMemory>(lastFlash->flashMemory_) : std::nullopt;
                 FlashSolver::solve(fluidState_, lastMemory ? &*lastMemory : nullptr,
