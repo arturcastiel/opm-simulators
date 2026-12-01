@@ -449,7 +449,9 @@ public:
   TwoLevelMethodCpr(const TwoLevelMethodCpr& other)
   : operator_(other.operator_), coarseSolver_(new CoarseLevelSolver(*other.coarseSolver_)),
     smoother_(other.smoother_), policy_(other.policy_->clone()),
-    preSteps_(other.preSteps_), postSteps_(other.postSteps_)
+    preSteps_(other.preSteps_), postSteps_(other.postSteps_),
+    pressureIndex_(other.pressureIndex_), rowStart_(other.rowStart_),
+    pressureColumns_(other.pressureColumns_)
   {}
 
   ~TwoLevelMethodCpr()
@@ -486,6 +488,7 @@ public:
     smoother_ = smoother;
     // We assume the matrix has the same sparsity structure and memory locations throughout, only the values are changed.
     smoother_->update();
+    updatePressureColumns();
     if (coarseSolver_) {
       policy_->calculateCoarseEntries(*operator_);
       coarsePolicy.setCoarseOperator(*policy_);
@@ -520,8 +523,36 @@ public:
     return smoother_->hasPerfectUpdate() && coarseSolver_->hasPerfectUpdate();
   }
 
+  /**
+   * @brief Compute the residual after the coarse correction from the pressure
+   * columns of the fine matrix.
+   *
+   * The correction moved back from the pressure system is non-zero in the
+   * pressure component only, so the residual update needs only the pressure
+   * column of each block of the matrix: the same sums as the full block
+   * products, without the terms that multiply zero. Also splits the vector
+   * operations of apply() over the OpenMP threads (each entry computed as
+   * before). For a sequential operator and a transfer policy that writes the
+   * correction to the pressure component alone (not the transposed ones).
+   */
+  void usePressureColumns(std::size_t pressureIndex)
+  {
+    pressureIndex_ = static_cast<int>(pressureIndex);
+    const auto& A = operator_->getmat();
+    rowStart_.assign(A.N() + 1, 0);
+    for (auto row = A.begin(); row != A.end(); ++row) {
+      rowStart_[row.index() + 1] = rowStart_[row.index()] + row->size();
+    }
+    pressureColumns_.resize(rowStart_.back());
+    updatePressureColumns();
+  }
+
   void apply(FineDomainType& v, const FineRangeType& d)
   {
+    if (pressureIndex_ >= 0) {
+      applyThreaded(v, d);
+      return;
+    }
     u_ = v;
     rhs_ = d;
     LevelContext context;
@@ -552,6 +583,117 @@ public:
     }
 
 private:
+  //! apply() with the pressure-column residual and the vector operations over threads
+  void applyThreaded(FineDomainType& v, const FineRangeType& d)
+  {
+    const long n = static_cast<long>(v.size());
+    const auto copy = [n](auto& to, const auto& from) {
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static)
+#endif
+      for (long i = 0; i < n; ++i) {
+        to[i] = from[i];
+      }
+    };
+    const auto zero = [n](auto& x) {
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static)
+#endif
+      for (long i = 0; i < n; ++i) {
+        x[i] = 0;
+      }
+    };
+    const auto add = [n](auto& x, const auto& y) {
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static)
+#endif
+      for (long i = 0; i < n; ++i) {
+        x[i] += y[i];
+      }
+    };
+    using Applier = SmootherApplier<S>;
+    // u_ is set to zero before it is read, so only the residual is copied
+    u_.resize(v.size());
+    rhs_.resize(d.size());
+    copy(rhs_, d);
+    // Presmoothing, as Dune's presmooth()
+    for (std::size_t step = 0; step < preSteps_; ++step) {
+      zero(u_);
+      Applier::preSmooth(*smoother_, u_, rhs_);
+      add(v, u_);
+      operator_->applyscaleadd(-1, u_, rhs_);
+    }
+    //Coarse grid correction
+    policy_->moveToCoarseLevel(rhs_);
+    InverseOperatorResult res;
+    coarseSolver_->apply(policy_->getCoarseLevelLhs(), policy_->getCoarseLevelRhs(), res);
+    zero(u_);
+    policy_->moveToFineLevel(u_);
+    add(v, u_);
+    // Postsmoothing, as Dune's postsmooth(); the first residual update only
+    // needs the pressure columns
+    for (std::size_t step = 0; step < postSteps_; ++step) {
+      if (step == 0) {
+        pressureColumnResidual(u_, rhs_);
+      } else {
+        operator_->applyscaleadd(-1, u_, rhs_);
+      }
+      zero(u_);
+      Applier::postSmooth(*smoother_, u_, rhs_);
+      add(v, u_);
+    }
+  }
+
+  //! rhs -= A x for an x that is zero outside the pressure component
+  void pressureColumnResidual(const FineDomainType& x, FineRangeType& rhs) const
+  {
+    using field_type = typename FineRangeType::field_type;
+    const field_type alpha = -1;
+    const auto& A = operator_->getmat();
+    const long n = static_cast<long>(A.N());
+    const int p = pressureIndex_;
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static)
+#endif
+    for (long i = 0; i < n; ++i) {
+      auto& ri = rhs[i];
+      std::size_t k = rowStart_[i];
+      for (auto it = A[i].begin(); it != A[i].end(); ++it, ++k) {
+        const auto& column = pressureColumns_[k];
+        const auto& xj = x[it.index()][p];
+        for (std::size_t r = 0; r < column.size(); ++r) {
+          // the term j = p of the block's usmv: ri[r] += alpha * A[r][j] * x[j]
+          ri[r] += alpha * column[r] * xj;
+        }
+      }
+    }
+    if constexpr (requires (const FineOperatorType& op) { op.getwellOper(); }) {
+      operator_->getwellOper().applyscaleadd(alpha, x, rhs);
+    }
+  }
+
+  void updatePressureColumns()
+  {
+    if (pressureIndex_ < 0) {
+      return;
+    }
+    const auto& A = operator_->getmat();
+    const long n = static_cast<long>(A.N());
+    const int p = pressureIndex_;
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static)
+#endif
+    for (long i = 0; i < n; ++i) {
+      std::size_t k = rowStart_[i];
+      for (auto it = A[i].begin(); it != A[i].end(); ++it, ++k) {
+        auto& column = pressureColumns_[k];
+        for (std::size_t r = 0; r < column.size(); ++r) {
+          column[r] = (*it)[r][p];
+        }
+      }
+    }
+  }
+
   /**
    * @brief Struct containing the level information.
    */
@@ -599,6 +741,12 @@ private:
   mutable FineDomainType u_;
   /** @brief Temporary vector for the right-hand side. */
   mutable FineRangeType rhs_;
+  /** @brief The pressure component, or -1 when apply() uses Dune's smoothing loops. */
+  int pressureIndex_ = -1;
+  /** @brief Position of the first block of each row in pressureColumns_. */
+  std::vector<std::size_t> rowStart_;
+  /** @brief The pressure column of each block of the fine matrix, row by row. */
+  std::vector<typename FineRangeType::block_type> pressureColumns_;
 };
 }// end namespace Amg
 }// end namespace Dune
