@@ -399,8 +399,15 @@ private:
         // Update phases
         // the water properties of the cell's PVT region
         paramCache.setPvtRegionIndex(pvtRegionIdx);
-        paramCache.updatePhase(fluidState_, FluidSystem::oilPhaseIdx);
-        paramCache.updatePhase(fluidState_, FluidSystem::gasPhaseIdx);
+        if constexpr (enableEnergy || enableDiffusion) {
+            paramCache.updatePhase(fluidState_, FluidSystem::oilPhaseIdx);
+            paramCache.updatePhase(fluidState_, FluidSystem::gasPhaseIdx);
+        }
+        else {
+            // Only the molar volumes are read below: the equation of state
+            // is solved on values, and they take the derivatives it implies.
+            paramCache.updatePhasesFromValues(fluidState_);
+        }
 
         // Update saturation
         Evaluation Sw = 0.0;
