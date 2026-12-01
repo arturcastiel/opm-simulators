@@ -1327,8 +1327,16 @@ namespace Dune
 
         if(processNextLevel) {
           // next level
-          for(std::size_t i=0; i<gamma_; i++)
+          for(std::size_t i=0; i<gamma_; i++) {
             mgc(levelContext);
+            // As in Dune's AMG: the coarsest level is solved exactly, so one
+            // visit is enough; before another visit of a coarser level the
+            // residual there takes out its last post-smoothing correction.
+            if (levelContext.matrix == matrices_->matrices().coarsest() && levels()==maxlevels())
+              break;
+            if (i+1 < gamma_)
+              levelContext.matrix->applyscaleadd(-1., *levelContext.lhs, *levelContext.rhs);
+          }
         }
 
         moveToFineLevel(levelContext, processNextLevel);
