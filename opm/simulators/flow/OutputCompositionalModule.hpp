@@ -53,6 +53,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstddef>
 #include <fstream>
 #include <memory>
@@ -195,9 +196,11 @@ public:
             : RestartOutput::Disabled;
         this->compC_.allocate(bufferSize, rstKeywords, restartOutput);
         this->numUnresolvedSaturationPressures_ = 0;
-        if (this->compC_.saturationPressureAllocated()
-            && this->saturationPressureMemo_.size() != bufferSize) {
-            this->saturationPressureMemo_.assign(bufferSize, SaturationPressureMemo{});
+        if (this->compC_.saturationPressureAllocated()) {
+            ++this->saturationPressureTiming_.outputs;
+            if (this->saturationPressureMemo_.size() != bufferSize) {
+                this->saturationPressureMemo_.assign(bufferSize, SaturationPressureMemo{});
+            }
         }
 
         this->doAllocBuffers(bufferSize, reportStepNum, substep, log,
@@ -736,6 +739,21 @@ public:
         this->assignSaturationPressure_(globalDofIdx, intQuants);
     }
 
+    /// The work of the saturation pressures (PSAT) of the restart output so
+    /// far: the time of the searches, summed over threads, the outputs that
+    /// computed them, and the cells searched and those whose last answer was
+    /// reused.
+    struct SaturationPressureTiming
+    {
+        double seconds{0.0};
+        std::size_t outputs{0};
+        std::size_t searches{0};
+        std::size_t reused{0};
+    };
+
+    const SaturationPressureTiming& saturationPressureTiming() const
+    { return this->saturationPressureTiming_; }
+
     /// When PSAT is requested, reduce the count of unresolved cells across all
     /// ranks before marking the output data valid.
     void validateLocalData() override
@@ -859,14 +877,28 @@ private:
             && memo.temperature == temperature && memo.eosRegionIdx == eosRegionIdx
             && memo.moleFractions == moleFractions) {
             psat = memo.saturationPressure;
+#ifdef _OPENMP
+#pragma omp atomic
+#endif
+            ++this->saturationPressureTiming_.reused;
         }
         else {
+            const auto start = std::chrono::steady_clock::now();
             psat = CompositionalContainer<FluidSystem>::cellSaturationPressure(
                 liquidFraction,
                 getValue(fluidState.pressure(oilPhaseIdx)),
                 moleFractions,
                 temperature,
                 eosRegionIdx);
+            const std::chrono::duration<double> elapsed = std::chrono::steady_clock::now() - start;
+#ifdef _OPENMP
+#pragma omp atomic
+#endif
+            this->saturationPressureTiming_.seconds += elapsed.count();
+#ifdef _OPENMP
+#pragma omp atomic
+#endif
+            ++this->saturationPressureTiming_.searches;
             if (singlePhase) {
                 memo = SaturationPressureMemo{moleFractions, temperature, liquidFraction,
                                               eosRegionIdx, psat, true};
@@ -900,6 +932,7 @@ private:
     CompositionalContainer<FluidSystem> compC_;
     std::size_t numUnresolvedSaturationPressures_{};
     std::vector<SaturationPressureMemo> saturationPressureMemo_;
+    SaturationPressureTiming saturationPressureTiming_{};
     std::vector<typename Extractor::Entry> extractors_;
     typename BlockExtractor::ExecMap blockExtractors_;
 };
