@@ -208,7 +208,7 @@ public:
         updatePhaseProperties_(problem, priVars, globalIdx, timeIdx,
                                hint, hint, problem.pvtRegionIndex(elemCtx, dofIdx, timeIdx),
                                problem.materialLawParams(elemCtx, dofIdx, timeIdx), paramCache,
-                               FlashSettings::fromParameters());
+                               FlashSettings::fromParameters(), /*lastUpdate=*/nullptr);
 
         const Scalar rockCompressibility = problem.rockCompressibility(elemCtx, dofIdx, timeIdx);
         updatePorosity_(priVars, timeIdx, problem.porosity(elemCtx, dofIdx, timeIdx),
@@ -275,7 +275,8 @@ public:
         updatePhaseProperties_(problem, priVars, globalIdx, timeIdx, hint,
                                warmStartFlash ? this : nullptr,
                                problem.pvtRegionIndex(globalIdx),
-                               problem.materialLawParams(globalIdx), paramCache, flashSettings);
+                               problem.materialLawParams(globalIdx), paramCache, flashSettings,
+                               /*lastUpdate=*/this);
 
         const Scalar rockCompressibility = problem.rockCompressibility(globalIdx);
         updatePorosity_(priVars, timeIdx, problem.porosity(globalIdx, timeIdx), rockCompressibility,
@@ -285,7 +286,9 @@ public:
     }
 
 private:
-    // The flash and the phase properties, shared by both update() overloads
+    // The flash and the phase properties, shared by both update() overloads.
+    // lastUpdate, unless null, holds the cell's last phase properties: this
+    // object, whose compressibility factors start the phases' cubics.
     template <class Problem, class PrimaryVariables>
     void updatePhaseProperties_(const Problem& problem,
                                 const PrimaryVariables& priVars,
@@ -296,7 +299,8 @@ private:
                                 unsigned pvtRegionIdx,
                                 const MaterialLawParams& materialParams,
                                 ParameterCache& paramCache,
-                                const FlashSettings& flashSettings)
+                                const FlashSettings& flashSettings,
+                                const FlashIntensiveQuantities* lastUpdate)
     {
         const unsigned eosRegionIdx = problem.eosRegionIndex(globalIdx);
         const Scalar flashTolerance = flashSettings.tolerance;
@@ -413,14 +417,16 @@ private:
         else {
             // Only the molar volumes are read below: the equation of state
             // is solved on values, and they take the derivatives it implies.
-            // Its cubics start from the compressibility factors of this
-            // object's last update, set below, where it had one.
+            // Its cubics start from the compressibility factors of the
+            // cell's last update, set below, where it had one.
             std::array<Scalar, numPhases> lastRoots{};
-            lastRoots[FluidSystem::oilPhaseIdx]
-                = getValue(fluidState_.compressFactor(FluidSystem::oilPhaseIdx));
-            lastRoots[FluidSystem::gasPhaseIdx]
-                = getValue(fluidState_.compressFactor(FluidSystem::gasPhaseIdx));
-            paramCache.updatePhasesFromValues(fluidState_, &lastRoots);
+            if (lastUpdate) {
+                lastRoots[FluidSystem::oilPhaseIdx]
+                    = getValue(lastUpdate->fluidState().compressFactor(FluidSystem::oilPhaseIdx));
+                lastRoots[FluidSystem::gasPhaseIdx]
+                    = getValue(lastUpdate->fluidState().compressFactor(FluidSystem::gasPhaseIdx));
+            }
+            paramCache.updatePhasesFromValues(fluidState_, lastUpdate ? &lastRoots : nullptr);
         }
 
         // Update saturation
