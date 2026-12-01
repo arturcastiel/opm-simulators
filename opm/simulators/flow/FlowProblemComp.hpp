@@ -1091,7 +1091,7 @@ private:
 
     bool enableEclOutput_{false};
     std::unique_ptr<EclWriterType> eclWriter_;
-    typename OutputCompositionalModule<TypeTag>::SaturationPressureTiming saturationPressureTiming_{};
+    CompositionalSaturationPressureTiming saturationPressureTiming_{};
 };
 
 } // namespace Opm
