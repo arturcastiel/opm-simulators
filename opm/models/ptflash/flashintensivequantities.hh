@@ -146,6 +146,13 @@ public:
     //! Fluid state without derivatives, e.g. for boundary conditions
     using ScalarFluidState = CompositionalFluidState<Scalar, FluidSystem, enableEnergy>;
 
+    //! Whether the flash solver can start from a prediction of a cell's last
+    //! answer along the change of its state (a solve() with the last answer).
+    static constexpr bool flashCanPredict
+        = requires(FluidState& fluidState, const FluidState& previous) {
+              FlashSolver::solve(fluidState, previous, PTFlashMethod::SsiNewton, Scalar{}, 0u, 0);
+          };
+
     /// Minimum overall mole fraction of a component; the flash needs every
     /// component present.
     static constexpr Scalar compositionFloor = 1.0e-8;
@@ -269,11 +276,21 @@ public:
             }
         }
 
+        // The cell's last two-phase answer with its derivatives, before the
+        // update overwrites it: the flash predicts its start from it.
+        std::optional<FluidState> lastAnswer;
+        if constexpr (flashCanPredict) {
+            if (hint && flashSettings.memory.predict) {
+                lastAnswer.emplace(fluidState_);
+            }
+        }
+
         ParameterCache paramCache(problem.eosRegionIndex(globalIdx));
         updatePhaseProperties_(problem, priVars, globalIdx, timeIdx, hint,
                                warmStartFlash ? this : nullptr,
                                problem.pvtRegionIndex(globalIdx),
-                               problem.materialLawParams(globalIdx), paramCache, flashSettings);
+                               problem.materialLawParams(globalIdx), paramCache, flashSettings,
+                               lastAnswer ? &*lastAnswer : nullptr);
 
         const Scalar rockCompressibility = problem.rockCompressibility(globalIdx);
         updatePorosity_(priVars, timeIdx, problem.porosity(globalIdx, timeIdx), rockCompressibility,
@@ -294,7 +311,8 @@ private:
                                 unsigned pvtRegionIdx,
                                 const MaterialLawParams& materialParams,
                                 ParameterCache& paramCache,
-                                const FlashSettings& flashSettings)
+                                const FlashSettings& flashSettings,
+                                const FluidState* lastAnswer = nullptr)
     {
         const unsigned eosRegionIdx = problem.eosRegionIndex(globalIdx);
         const Scalar flashTolerance = flashSettings.tolerance;
@@ -371,6 +389,16 @@ private:
                     lastFlash ? std::optional<FlashMemory>(lastFlash->flashMemory_) : std::nullopt;
                 FlashSolver::solve(fluidState_, lastMemory ? &*lastMemory : nullptr,
                                    flashMemory_, memoryOptions, ptFlashMethod, flashTolerance,
+                                   eosRegionIdx, flashVerbosity);
+                flashed = true;
+            }
+        }
+        if constexpr (flashCanPredict) {
+            // From the first-order prediction of the cell's last two-phase
+            // answer, which the flash checks with the fugacities at the new
+            // state as any warm start: accepted only within its tolerance.
+            if (!flashed && lastAnswer) {
+                FlashSolver::solve(fluidState_, *lastAnswer, ptFlashMethod, flashTolerance,
                                    eosRegionIdx, flashVerbosity);
                 flashed = true;
             }
