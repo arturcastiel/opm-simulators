@@ -165,7 +165,20 @@ public:
 
     void update() override
     {
-        weights_ = weightsCalculator_();
+        // With "update_interval" k > 1 only every k-th update is done: the
+        // others keep the whole preconditioner of an earlier matrix (weights,
+        // fine smoother, pressure matrix and its solver).  With
+        // "weights_interval" k > 1 the weights are recomputed on every k-th
+        // update only.  Both change the preconditioner, not the system solved.
+        ++updateCalls_;
+        const int interval = prm_.get<int>("update_interval", 1);
+        if (interval > 1 && (updateCalls_ % interval) != 0) {
+            return;
+        }
+        const int weightsInterval = prm_.get<int>("weights_interval", 1);
+        if (weightsInterval <= 1 || (updateCalls_ % weightsInterval) == 0) {
+            weights_ = weightsCalculator_();
+        }
         updateImpl(comm_);
     }
 
@@ -220,6 +233,7 @@ private:
     Opm::PropertyTree prm_;
     Communication dummy_comm_;
     int updateCount_ = 0;
+    int updateCalls_ = 0;
 };
 
 } // namespace Dune
