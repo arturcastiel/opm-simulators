@@ -447,7 +447,26 @@ public:
     void finalizeOutput()
     {
         OPM_TIMEBLOCK(finalizeOutput);
+        if (eclWriter_) {
+            saturationPressureTiming_ = eclWriter_->outputModule().saturationPressureTiming();
+        }
         eclWriter_.reset();
+    }
+
+    /// The trailer line of the saturation pressures (PSAT) that the restart
+    /// output computed: part of the pre/post step time, which does not show
+    /// it on its own.
+    std::string extraTrailerSummary() const
+    {
+        const auto& timing = eclWriter_ ? eclWriter_->outputModule().saturationPressureTiming()
+                                        : saturationPressureTiming_;
+        if (timing.outputs == 0) {
+            return {};
+        }
+        return fmt::format("Saturation pressure output:  {:9.2f} s "
+                           "(in pre/post step, summed over threads; {} outputs, "
+                           "{} cells searched, {} reused)",
+                           timing.seconds, timing.outputs, timing.searches, timing.reused);
     }
 
     // TODO: do we need this one?
@@ -1072,6 +1091,7 @@ private:
 
     bool enableEclOutput_{false};
     std::unique_ptr<EclWriterType> eclWriter_;
+    typename OutputCompositionalModule<TypeTag>::SaturationPressureTiming saturationPressureTiming_{};
 };
 
 } // namespace Opm
