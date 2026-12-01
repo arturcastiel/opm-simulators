@@ -647,8 +647,7 @@ private:
   //! rhs -= A x for an x that is zero outside the pressure component
   void pressureColumnResidual(const FineDomainType& x, FineRangeType& rhs) const
   {
-    using field_type = typename FineRangeType::field_type;
-    const field_type alpha = -1;
+    const typename FineRangeType::field_type alpha = -1;
     const auto& A = operator_->getmat();
     const long n = static_cast<long>(A.N());
     const int p = pressureIndex_;
