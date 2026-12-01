@@ -342,9 +342,14 @@ private:
              fluidState_.setLvalue(Ltmp);
         }
         else {
+             // The flash starts from the values of K only: Wilson's ratios on
+             // values, the values of the computation on evaluations.
+             ScalarFluidState wilsonState;
+             wilsonState.setTemperature(getValue(fluidState_.temperature(0)));
+             wilsonState.setPressure(0, getValue(fluidState_.pressure(0)));
              for (unsigned compIdx = 0; compIdx < numComponents; ++compIdx) {
-                 const Evaluation Ktmp = fluidState_.wilsonK_(compIdx, eosRegionIdx);
-                 fluidState_.setKvalue(compIdx, Ktmp);
+                 fluidState_.setKvalue(compIdx,
+                                       Evaluation(wilsonState.wilsonK_(compIdx, eosRegionIdx)));
              }
              // A cell whose last flash was single-phase passes its label on:
              // the flash then tests its stability directly instead of first
