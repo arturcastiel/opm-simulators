@@ -524,6 +524,7 @@ list (APPEND TEST_SOURCE_FILES
   tests/test_graphcoloring.cpp
   tests/test_GroupState.cpp
   tests/test_ignore_keywords.cpp
+  tests/test_ilu0levels.cpp
   tests/test_InjectedPhase.cpp
   tests/test_injection_topup_phase_validation.cpp
   tests/test_interregflows.cpp
