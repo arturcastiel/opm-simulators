@@ -102,6 +102,7 @@ public:
                            prm.get<int>("post_smooth", 1))
         , prm_(prm)
     {
+        usePressureColumns(pressureIndex);
         if (prm.get<int>("verbosity", 0) > 10) {
             std::string filename = prm.get<std::string>("weights_filename", "impes_weights.txt");
             std::ofstream outfile(filename);
@@ -136,6 +137,7 @@ public:
                            prm.get<int>("post_smooth", 1))
         , prm_(prm)
     {
+        usePressureColumns(pressureIndex);
         if (prm.get<int>("verbosity", 0) > 10 && comm.communicator().rank() == 0) {
             auto filename = prm.get<std::string>("weights_filename", "impes_weights.txt");
             std::ofstream outfile(filename);
@@ -198,6 +200,19 @@ private:
                                                                LevelTransferPolicy>;
     using TwoLevelMethod
         = Dune::Amg::TwoLevelMethodCpr<OperatorType, CoarseSolverPolicy, Dune::PreconditionerWithUpdate<VectorType, VectorType>>;
+
+    // A sequential two-level method whose transfer policy corrects the
+    // pressure component only computes the residual after the coarse
+    // correction from the pressure columns of the matrix.
+    void usePressureColumns([[maybe_unused]] std::size_t pressureIndex)
+    {
+        if constexpr (std::is_same_v<Communication, Dune::Amg::SequentialInformation>
+                      && requires { LevelTransferPolicy::correctsPressureOnly; }) {
+            if constexpr (LevelTransferPolicy::correctsPressureOnly) {
+                twolevel_method_.usePressureColumns(pressureIndex);
+            }
+        }
+    }
 
     // Handling parallel vs serial instantiation of preconditioner factory.
     template <class Comm>
