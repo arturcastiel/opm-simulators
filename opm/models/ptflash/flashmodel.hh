@@ -312,6 +312,21 @@ public:
         return oss.str();
     }
 
+    /*!
+     * \copydoc FvBaseDiscretization::eqWeight
+     *
+     * The energy equation is weighted by the energy module (the energy that
+     * heats 1 kg of water by 30 K counts as 1 kg); the mass equations keep
+     * the weight one.
+     */
+    Scalar eqWeight(unsigned globalDofIdx, unsigned eqIdx) const
+    {
+        using Model = GetPropType<TypeTag, Properties::Model>;
+        const Scalar weight = EnergyModule::eqWeight(static_cast<const Model&>(*this),
+                                                     globalDofIdx, eqIdx);
+        return weight > 0 ? weight : Scalar{1.0};
+    }
+
     void registerOutputModules_()
     {
         ParentType::registerOutputModules_();

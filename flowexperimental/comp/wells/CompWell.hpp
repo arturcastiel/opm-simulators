@@ -197,6 +197,9 @@ private:
 
     std::array<EvalWell, num_comp> mass_fractions_{0.};
     EvalWell fluid_density_{0.};
+    // specific enthalpy [J/kg] of the wellbore fluid, with the energy equation
+    EvalWell wellbore_enthalpy_{0.};
+    constexpr static bool enableEnergy = getPropValue<TypeTag, Properties::EnableEnergy>();
     // the mass for each component in wellbore at the start of the time step
     std::array<Scalar, num_comp> prev_component_masses_{0.};
     // the current mass for each component in wellbore, derived from the primary variables
@@ -210,10 +213,14 @@ private:
     SurfaceConditions surface_conditions_;
 
     // following are some secondary property or variables to be used for later
+    // With energy_rate, also the energy rate [W] the connection carries: the
+    // enthalpy of the phases a producing connection takes from the cell, and
+    // of the wellbore fluid an injecting one injects.
     void calculateSingleConnectionRate(const Simulator& simulator,
                                        const int con_idx,
                                        const bool allow_crossflow,
-                                       std::vector<EvalWell>& con_rates) const;
+                                       std::vector<EvalWell>& con_rates,
+                                       EvalWell* energy_rate = nullptr) const;
 
     // whether no connection would flow in the direction of the well at the
     // current BHP

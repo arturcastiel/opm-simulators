@@ -671,6 +671,29 @@ protected:
         Opm::Valgrind::CheckDefined(thermalConductivity_);
     }
 
+    /*!
+     * \brief Update the solid energy and the conductivity of a cell without an
+     *        element context, from a fluid state whose temperature (and, for
+     *        the conductivity, saturations) are set.
+     *
+     * \p rockFraction is the rock volume per bulk volume: the solid energy
+     * law gives the energy per rock volume, the storage term wants it per
+     * bulk volume, as the black-oil energy module stores it.
+     */
+    template <class FluidState, class SolidEnergyParams, class ThermalCondParams>
+    void updateWithoutContext_(const FluidState& fs,
+                               const SolidEnergyParams& solidEnergyParams,
+                               const ThermalCondParams& thermalCondParams,
+                               const Scalar rockFraction)
+    {
+        solidInternalEnergy_ = rockFraction
+            * SolidEnergyLaw::solidInternalEnergy(solidEnergyParams, fs);
+        thermalConductivity_ = ThermalConductionLaw::thermalConductivity(thermalCondParams, fs);
+
+        Opm::Valgrind::CheckDefined(solidInternalEnergy_);
+        Opm::Valgrind::CheckDefined(thermalConductivity_);
+    }
+
 public:
     /*!
      * \brief Returns the volumetric internal energy \f$\mathrm{[J/m^3]}\f$ of the

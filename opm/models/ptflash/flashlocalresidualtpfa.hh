@@ -30,6 +30,7 @@
 #ifndef OPM_PTFLASH_LOCAL_RESIDUAL_TPFA_HH
 #define OPM_PTFLASH_LOCAL_RESIDUAL_TPFA_HH
 
+#include <opm/models/blackoil/blackoilproperties.hh>
 #include <opm/models/ptflash/flashlocalresidual.hh>
 
 #include <opm/input/eclipse/EclipseState/Grid/FaceDir.hpp>
@@ -37,6 +38,7 @@
 
 #include <opm/material/common/ConditionalStorage.hpp>
 #include <opm/material/common/MathToolbox.hpp>
+#include <opm/material/thermal/EnergyModuleType.hpp>
 
 #include <stdexcept>
 
@@ -71,9 +73,23 @@ class FlashLocalResidualTPFA : public FlashLocalResidual<TypeTag>
     static constexpr unsigned numComponents = getPropValue<TypeTag, Properties::NumComponents>();
     static constexpr unsigned conti0EqIdx = Indices::conti0EqIdx;
     static constexpr bool waterEnabled = Indices::waterEnabled;
+    static constexpr bool enableEnergy = getPropValue<TypeTag, Properties::EnableEnergy>();
 
-    static_assert(!getPropValue<TypeTag, Properties::EnableEnergy>(),
-                  "The TPFA flash residual does not support the energy equation");
+    // The TPFA linearizer sets the thermal half-transmissibilities of the
+    // faces only for the fully implicit thermal energy module.
+    static constexpr bool energyModuleMatches_()
+    {
+        if constexpr (enableEnergy) {
+            return getPropValue<TypeTag, Properties::EnergyModuleType>()
+                == EnergyModules::FullyImplicitThermal;
+        }
+        else {
+            return true;
+        }
+    }
+    static_assert(energyModuleMatches_(),
+                  "The energy equation of the TPFA flash residual needs the fully implicit "
+                  "thermal energy module type");
     static_assert(!getPropValue<TypeTag, Properties::EnableDiffusion>(),
                   "The TPFA flash residual does not support molecular diffusion");
 
@@ -81,8 +97,9 @@ class FlashLocalResidualTPFA : public FlashLocalResidual<TypeTag>
 
 public:
     //! Face data. The TPFA linearizer fills it by aggregate initialization,
-    //! so the members must keep this order. The last five, for heat
-    //! conduction, diffusion, dispersion and polymer, are unused.
+    //! so the members must keep this order. The thermal half-transmissibilities
+    //! are set with the energy equation; the last three, for diffusion,
+    //! dispersion and polymer, are unused.
     struct ResidualNBInfo
     {
         double trans;
@@ -93,8 +110,8 @@ public:
         FaceDir::DirEnum faceDir;
         double Vin;
         double Vex;
-        ConditionalStorage<false, double> inAlpha;
-        ConditionalStorage<false, double> outAlpha;
+        ConditionalStorage<enableEnergy, double> inAlpha;
+        ConditionalStorage<enableEnergy, double> outAlpha;
         ConditionalStorage<false, double> diffusivity;
         ConditionalStorage<false, double> dispersivity;
         ConditionalStorage<false, double> dist;
@@ -171,6 +188,13 @@ public:
                 ? fs.density(phaseIdx) * volumeFlux
                 : Toolbox::value(fs.density(phaseIdx)) * volumeFlux;
 
+            if constexpr (enableEnergy) {
+                // the enthalpy the phase carries, upstream as its mass
+                flux[Indices::energyEqIdx] += upIsIn
+                    ? massFlux * fs.enthalpy(phaseIdx)
+                    : massFlux * Toolbox::value(fs.enthalpy(phaseIdx));
+            }
+
             if (waterEnabled && phaseIdx == static_cast<unsigned>(FluidSystem::waterPhaseIdx)) {
                 flux[conti0EqIdx + numComponents] = massFlux;
                 continue;
@@ -182,6 +206,35 @@ public:
                     : massFlux * Toolbox::value(fs.massFraction(phaseIdx, compIdx));
             }
         }
+
+        if constexpr (enableEnergy) {
+            flux[Indices::energyEqIdx] += conductiveHeatFlux_(intQuantsIn, intQuantsEx, nbInfo);
+        }
+    }
+
+    /*!
+     * \brief Conductive heat flux from the inside to the outside cell, per
+     *        unit face area [W/m^2].
+     *
+     * The face conductance is the harmonic mean of the two half-conductances
+     * lambda * alpha (alpha: the thermal half-transmissibility of the face in
+     * each cell), as in the black-oil energy module. Derivatives with respect
+     * to the inside cell only, as for the mass fluxes.
+     */
+    template <class ResidualNBInfoT>
+    static Evaluation conductiveHeatFlux_(const IntensiveQuantities& intQuantsIn,
+                                          const IntensiveQuantities& intQuantsEx,
+                                          const ResidualNBInfoT& nbInfo)
+    {
+        const Evaluation inH = intQuantsIn.thermalConductivity() * (*nbInfo.inAlpha);
+        const Scalar exH = Toolbox::value(intQuantsEx.thermalConductivity()) * (*nbInfo.outAlpha);
+        if (!(inH > 0.0 && exH > 0.0)) {
+            return Evaluation{0.0};
+        }
+        const Evaluation H = 1.0 / (1.0 / inH + 1.0 / exH);
+        const Evaluation deltaT = Toolbox::value(intQuantsEx.fluidState().temperature(0))
+            - intQuantsIn.fluidState().temperature(0);
+        return deltaT * (-H / nbInfo.faceArea);
     }
 
     //! Source term of a single cell, per unit bulk volume.

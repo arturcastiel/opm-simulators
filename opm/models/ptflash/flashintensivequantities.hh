@@ -46,6 +46,7 @@
 
 #include <opm/models/flash/flashproperties.hh>
 
+#include <opm/models/ptflash/flashenthalpy.hh>
 #include <opm/models/ptflash/flashindices.hh>
 #include <opm/models/ptflash/flashparameters.hh>
 
@@ -244,13 +245,19 @@ public:
                 const FlashSettings& flashSettings,
                 bool warmStartFlash = false)
     {
-        // the energy and diffusion modules need an element context
-        static_assert(!enableEnergy);
+        // the diffusion module needs an element context
         static_assert(!enableDiffusion);
 
         this->extrusionFactor_ = problem.extrusionFactor();
-        const Scalar T = problem.temperature(globalIdx, timeIdx);
-        fluidState_.setTemperature(Toolbox::createConstant(T));
+        if constexpr (enableEnergy) {
+            // the temperature is a primary variable, with derivatives at the
+            // time level being linearised only
+            fluidState_.setTemperature(priVars.makeEvaluation(Indices::temperatureIdx, timeIdx));
+        }
+        else {
+            const Scalar T = problem.temperature(globalIdx, timeIdx);
+            fluidState_.setTemperature(Toolbox::createConstant(T));
+        }
 
         // Reuse the previous flash only if it was two-phase: from a single-phase
         // result the stability test would start with K-values that can be
@@ -280,7 +287,34 @@ public:
                         rockCompressibility > 0.0 ? problem.rockReferencePressure(globalIdx) : 0.0);
 
         intrinsicPerm_ = problem.intrinsicPermeability(globalIdx);
+
+        if constexpr (enableEnergy) {
+            updateEnergyQuantities_(problem, globalIdx, timeIdx);
+        }
     }
+
+private:
+    // The specific enthalpies of the hydrocarbon phases, the energy of the rock
+    // and the thermal conductivity, for the energy equation. Needs the flashed
+    // fluid state with its saturations.
+    template <class Problem>
+    void updateEnergyQuantities_(const Problem& problem, unsigned globalIdx, unsigned timeIdx)
+    {
+        const unsigned eosRegionIdx = problem.eosRegionIndex(globalIdx);
+        for (const unsigned phaseIdx : {static_cast<unsigned>(FluidSystem::oilPhaseIdx),
+                                        static_cast<unsigned>(FluidSystem::gasPhaseIdx)}) {
+            fluidState_.setEnthalpy(phaseIdx,
+                                    FlashEnthalpy<Scalar, FluidSystem>::specificPhaseEnthalpy(
+                                        fluidState_, phaseIdx, eosRegionIdx));
+        }
+        static_assert(!waterEnabled, "The energy equation of the PT-flash model has no water enthalpy yet");
+        EnergyIntensiveQuantities::updateWithoutContext_(fluidState_,
+                                                         problem.solidEnergyLawParams(globalIdx, timeIdx),
+                                                         problem.thermalConductionLawParams(globalIdx, timeIdx),
+                                                         problem.rockFraction(globalIdx, timeIdx));
+    }
+
+public:
 
 private:
     // The flash and the phase properties, shared by both update() overloads

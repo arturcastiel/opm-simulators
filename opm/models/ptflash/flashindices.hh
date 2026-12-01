@@ -42,15 +42,19 @@ namespace Opm {
  * \tparam PVOffset The first index in a primary variable vector.
  */
 // TODO: The indices class should handle whether phase is active, not the FluidSystem
+// The energy variable and equation come last, after the water saturation and
+// the water equation when water is enabled.
 template <class TypeTag, int PVOffset>
 class FlashIndices
-    : public EnergyIndices<PVOffset + getPropValue<TypeTag, Properties::NumComponents>(),
+    : public EnergyIndices<PVOffset + getPropValue<TypeTag, Properties::NumComponents>()
+                               + (getPropValue<TypeTag, Properties::EnableWater>() ? 1 : 0),
                            getPropValue<TypeTag, Properties::EnableEnergy>()>
 {
     static constexpr int numComponents = getPropValue<TypeTag, Properties::NumComponents>();
     static constexpr bool enableEnergy = getPropValue<TypeTag, Properties::EnableEnergy>();
     enum { enableWater = getPropValue<TypeTag, Properties::EnableWater>() };
-    using EnergyIndices = ::Opm::EnergyIndices<PVOffset + numComponents, enableEnergy>;
+    using EnergyIndices = ::Opm::EnergyIndices<PVOffset + numComponents + (enableWater ? 1 : 0),
+                                               enableEnergy>;
 
 public:
     //! All phases active (note: immiscible/"dummy" water phase)
@@ -86,6 +90,9 @@ public:
 
     //! MICP implementation is an extension of the black-oil model
     static constexpr bool enableMICP = false;
+
+    //! The energy equation, under the name the convergence report uses
+    static constexpr bool enableFullyImplicitThermal = enableEnergy;
 };
 
 } // namespace Opm

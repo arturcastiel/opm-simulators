@@ -1051,6 +1051,18 @@ macro(opm-simulators_targets_hook)
       opmsimulators
   )
 
+  # three components, two hydrocarbon phases, with the energy equation
+  opm_add_executable(
+    TARGET
+      flow_comp3_2p_thermal
+    SOURCES
+      flowexperimental/comp/flow_comp3_2p_thermal.cpp
+      flowexperimental/comp/flow_comp_dispatch3_2p_thermal.cpp
+      $<TARGET_OBJECTS:moduleVersion>
+    LIBRARIES
+      opmsimulators
+  )
+
   if(BUILD_FLOW_FLOAT_VARIANTS)
     opm_add_executable(
       TARGET

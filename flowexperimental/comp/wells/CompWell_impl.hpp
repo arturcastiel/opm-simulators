@@ -28,6 +28,8 @@
 
 #include <opm/material/fluidstates/CompositionalFluidState.hpp>
 
+#include <opm/models/ptflash/flashenthalpy.hh>
+
 #include <opm/input/eclipse/EclipseState/Tables/StandardCond.hpp>
 
 #include <dune/common/fmatrix.hh>
@@ -297,6 +299,21 @@ updateWellboreContents()
         contents = wellboreContents(fluid_state, water_fraction,
                                     water_density(getValue(fluid_state.temperature(0))),
                                     this->wellbore_volume_);
+        if constexpr (enableEnergy) {
+            // molar enthalpy of the flashed wellbore mixture over its molar mass
+            using Thermo = FlashEnthalpy<Scalar, FluidSystem>;
+            const EvalWell L = fluid_state.L();
+            const EvalWell molar_enthalpy
+                = L * Thermo::Enthalpy::departurePhaseEnthalpy(fluid_state, FluidSystem::oilPhaseIdx,
+                                                               Thermo::cpTable(), eos_region_)
+                + (1.0 - L) * Thermo::Enthalpy::departurePhaseEnthalpy(fluid_state, FluidSystem::gasPhaseIdx,
+                                                                       Thermo::cpTable(), eos_region_);
+            EvalWell molar_mass = 0.;
+            for (unsigned comp_idx = 0; comp_idx < num_comp; ++comp_idx) {
+                molar_mass += fluid_state.moleFraction(comp_idx) * FluidSystem::molarMass(comp_idx);
+            }
+            this->wellbore_enthalpy_ = molar_enthalpy / molar_mass;
+        }
     } else {
         const auto fluid_state =
             this->primary_variables_.template toFluidState<Scalar>(eos_region_);
@@ -362,7 +379,8 @@ CompWell<TypeTag>::
 calculateSingleConnectionRate(const Simulator& simulator,
                               const int con_idx,
                               const bool allow_crossflow,
-                              std::vector<EvalWell>& con_rates) const
+                              std::vector<EvalWell>& con_rates,
+                              EvalWell* energy_rate) const
 {
     // The components travel in the oil and gas phases; water is pure and gets
     // its own rate below. The mobility vector holds every phase getMobility() fills.
@@ -394,6 +412,13 @@ calculateSingleConnectionRate(const Simulator& simulator,
                 const EvalWell mass_fraction = PrimaryVariables::extendEval(fluid_state.massFraction(phase_idx, comp_idx));
                 con_rates[comp_idx] += cq_v[phase_idx] * density * mass_fraction;
             }
+            if constexpr (enableEnergy) {
+                if (energy_rate) {
+                    *energy_rate += cq_v[phase_idx]
+                        * PrimaryVariables::extendEval(fluid_state.density(phase_idx))
+                        * PrimaryVariables::extendEval(fluid_state.enthalpy(phase_idx));
+                }
+            }
         }
         if constexpr (waterEnabled) {
             // the water phase is pure water; its mass rate fills the extra slot
@@ -414,6 +439,11 @@ calculateSingleConnectionRate(const Simulator& simulator,
         EvalWell cq_v = - total_mobility * tw * drawdown;
         for (unsigned comp_idx = 0; comp_idx < num_comp; comp_idx++) {
             con_rates[comp_idx] = cq_v * fluid_density_ * mass_fractions_[comp_idx];
+        }
+        if constexpr (enableEnergy) {
+            if (energy_rate) {
+                *energy_rate = cq_v * fluid_density_ * wellbore_enthalpy_;
+            }
         }
         if constexpr (waterEnabled) {
             con_rates[water_comp_idx] = cq_v * fluid_density_ * water_mass_fraction_;
@@ -495,7 +525,9 @@ assembleWellEq(const Simulator& simulator,
     std::vector<EvalWell> connection_rates(PrimaryVariables::numWellConservationEq);
     for (int con_idx = 0; con_idx < this->number_of_connection_; ++con_idx) {
         std::ranges::fill(connection_rates, EvalWell{0.0});
-        calculateSingleConnectionRate(simulator, con_idx, allow_crossflow, connection_rates);
+        EvalWell energy_rate{0.0};
+        calculateSingleConnectionRate(simulator, con_idx, allow_crossflow, connection_rates,
+                                      enableEnergy ? &energy_rate : nullptr);
         auto& con_rates = this->connectionRates_[con_idx];
         for (unsigned comp_idx = 0; comp_idx < PrimaryVariables::numWellConservationEq; ++comp_idx) {
             con_rates[comp_idx] = PrimaryVariables::restrictEval(connection_rates[comp_idx]);
@@ -518,6 +550,19 @@ assembleWellEq(const Simulator& simulator,
 
             for (unsigned pvIdx = 0; pvIdx < PrimaryVariables::numResEq; ++pvIdx) {
                 this->well_equations_.B()[0][con_idx][comp_idx][pvIdx] += connection_rates[comp_idx].derivative(pvIdx);
+            }
+        }
+
+        // The energy the connection carries enters the energy equation of its
+        // cell; the wells have no energy equation of their own (the wellbore
+        // temperature is fixed), so only C, the dependence of the reservoir
+        // equations on the well unknowns, gets a row for it.
+        if constexpr (enableEnergy) {
+            constexpr unsigned energy_eq = Indices::energyEqIdx;
+            con_rates[energy_eq] = PrimaryVariables::restrictEval(energy_rate);
+            for (unsigned pvIdx = 0; pvIdx < PrimaryVariables::numWellEq; ++pvIdx) {
+                this->well_equations_.C()[0][con_idx][pvIdx][energy_eq]
+                    -= energy_rate.derivative(pvIdx + PrimaryVariables::numResEq) * res_eq_scale;
             }
         }
     }

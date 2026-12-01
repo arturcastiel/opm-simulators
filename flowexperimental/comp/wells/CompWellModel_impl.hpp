@@ -329,6 +329,14 @@ initWellState(const unsigned report_step)
         if (cellIdx >= 0) {
             well_temperatures[wellIdx] = cell_temperatures[cellIdx];
         }
+        // With the energy equation an injector injects at its own temperature
+        // (WINJTEMP or WTEMP); the wellbore fluid is held at it.
+        if constexpr (getPropValue<TypeTag, Properties::EnableEnergy>()) {
+            const auto& well = wells_ecl_[wellIdx];
+            if (well.isInjector() && well.hasInjTemperature()) {
+                well_temperatures[wellIdx] = well.inj_temperature();
+            }
+        }
     }
 
     // Carry the wellbore inventory (pressure, water fraction and composition)
