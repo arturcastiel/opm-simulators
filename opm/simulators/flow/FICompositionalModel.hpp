@@ -34,6 +34,10 @@
 #include <mutex>
 #include <vector>
 
+#if defined(OPM_FLASH_STATISTICS)
+#include <cstdio>
+#endif
+
 namespace Opm {
 
 /*!
@@ -186,6 +190,23 @@ private:
         if (timeIdx == 0) {
             hasFlashResults_ = !exceptionPtr;
         }
+
+#if defined(OPM_FLASH_STATISTICS)
+        // One line per update of time level 0 (the start of a time step and
+        // each Newton iteration), with the flashes of the calling thread: all
+        // of them in a run with one thread.
+        if (timeIdx == 0) {
+            auto& tally = detail::FlashUpdateTally::get();
+            std::printf("FLASHTALLY time %.6e dt %.6e warmstart %d flashes %ld warm %ld predicted %ld "
+                        "firstcheck %ld warmssi %ld warmnewton %ld warmstab %ld otherssi %ld "
+                        "othernewton %ld otherstab %ld twophase %ld\n",
+                        this->simulator_.time(), this->simulator_.timeStepSize(),
+                        warmStartFlash ? 1 : 0, tally.flashes, tally.warm, tally.predicted,
+                        tally.firstCheck, tally.warmSsi, tally.warmNewton, tally.warmStability,
+                        tally.otherSsi, tally.otherNewton, tally.otherStability, tally.twoPhase);
+            tally.reset();
+        }
+#endif
 
         if (exceptionPtr) {
             std::rethrow_exception(exceptionPtr);
