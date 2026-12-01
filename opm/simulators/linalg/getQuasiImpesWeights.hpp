@@ -161,6 +161,20 @@ namespace Amg
     }
 #endif
 
+    namespace detail
+    {
+        //! True when the model caches the intensive quantities of its cells and
+        //! its local residual computes a cell's storage term from them alone.
+        template <class Model, class Storage>
+        constexpr bool storageFromCachedQuantities =
+            requires(const Model& model, Storage& storage, unsigned cell)
+            {
+                model.dofMapper();
+                model.localLinearizer(0).localResidual().template
+                    computeStorage<typename Storage::value_type>(storage, *model.cachedIntensiveQuantities(cell, 0u));
+            };
+    } // namespace detail
+
     template<class Vector, class ElementContext, class Model, class ElementChunksType>
     void getTrueImpesWeights(int pressureVarIndex, Vector& weights,
                              const ElementContext& elemCtx,
@@ -194,14 +208,34 @@ namespace Amg
             ElementContext localElemCtx(elemCtx.simulator());
 
             for (const auto& elem : chunk) {
-                localElemCtx.updatePrimaryStencil(elem);
-                localElemCtx.updatePrimaryIntensiveQuantities(/*timeIdx=*/0);
+                std::size_t index = 0;
+                double storage_scale = 0.0;
+                bool fromCache = false;
+                if constexpr (detail::storageFromCachedQuantities<Model, decltype(storage)>) {
+                    // The storage term from the cell's cached intensive quantities,
+                    // read in place: the element context below would compute it from
+                    // a copy of the same object.
+                    index = model.dofMapper().index(elem);
+                    if (const auto* intQuants = model.cachedIntensiveQuantities(index, /*timeIdx=*/0)) {
+                        model.localLinearizer(thread_id).localResidual().template
+                            computeStorage<Evaluation>(storage, *intQuants);
+                        const auto extrusionFactor = intQuants->extrusionFactor();
+                        const auto scvVolume = elem.geometry().volume() * extrusionFactor;
+                        storage_scale = scvVolume / elemCtx.simulator().timeStepSize();
+                        fromCache = true;
+                    }
+                }
+                if (!fromCache) {
+                    localElemCtx.updatePrimaryStencil(elem);
+                    localElemCtx.updatePrimaryIntensiveQuantities(/*timeIdx=*/0);
 
-                model.localLinearizer(thread_id).localResidual().computeStorage(storage, localElemCtx, /*spaceIdx=*/0, /*timeIdx=*/0);
+                    model.localLinearizer(thread_id).localResidual().computeStorage(storage, localElemCtx, /*spaceIdx=*/0, /*timeIdx=*/0);
 
-                auto extrusionFactor = localElemCtx.intensiveQuantities(0, /*timeIdx=*/0).extrusionFactor();
-                auto scvVolume = localElemCtx.stencil(/*timeIdx=*/0).subControlVolume(0).volume() * extrusionFactor;
-                auto storage_scale = scvVolume / localElemCtx.simulator().timeStepSize();
+                    auto extrusionFactor = localElemCtx.intensiveQuantities(0, /*timeIdx=*/0).extrusionFactor();
+                    auto scvVolume = localElemCtx.stencil(/*timeIdx=*/0).subControlVolume(0).volume() * extrusionFactor;
+                    storage_scale = scvVolume / localElemCtx.simulator().timeStepSize();
+                    index = localElemCtx.globalSpaceIndex(/*spaceIdx=*/0, /*timeIdx=*/0);
+                }
                 const double pressure_scale = 50e5;
 
                 // Build the transposed matrix directly to avoid separate transpose step
@@ -228,8 +262,7 @@ namespace Amg
                     // an arbitrary choice that goes on to make the CPR pressure
                     // system itself singular.  Name the cell instead, so the
                     // cause can be found.
-                    const auto globalDofIdx =
-                        localElemCtx.globalSpaceIndex(/*spaceIdx=*/0, /*timeIdx=*/0);
+                    const auto globalDofIdx = index;
 
                     throw std::runtime_error {
                         fmt::format("Singular storage matrix when forming the CPR "
@@ -250,7 +283,6 @@ namespace Amg
                 // probably a scaling which could give approximately total compressibility would be better
                 bweights /=  std::fabs(abs_max); // given normal densities this scales weights to about 1.
 
-                const auto index = localElemCtx.globalSpaceIndex(/*spaceIdx=*/0, /*timeIdx=*/0);
                 weights[index] = bweights;
             }
         }
