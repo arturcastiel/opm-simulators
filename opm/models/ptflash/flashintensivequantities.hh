@@ -528,6 +528,15 @@ private:
                 : FluidSystem::density(fluidState_, paramCache, phaseIdx);
             fluidState_.setDensity(phaseIdx, rho);
         }
+
+        // Every flux and storage term of the cell's components reads the
+        // mass fractions of the hydrocarbon phases; they are computed once.
+        for (const unsigned phaseIdx : {static_cast<unsigned>(FluidSystem::oilPhaseIdx),
+                                        static_cast<unsigned>(FluidSystem::gasPhaseIdx)}) {
+            for (unsigned compIdx = 0; compIdx < numComponents; ++compIdx) {
+                massFraction_[phaseIdx][compIdx] = fluidState_.massFraction(phaseIdx, compIdx);
+            }
+        }
     }
 
     //! The properties of the hydrocarbon phases after the flash, by phase index.
@@ -665,6 +674,11 @@ public:
     const FluidState& fluidState() const
     { return fluidState_; }
 
+    /// The mass fraction of a component in the oil or the gas phase, as
+    /// fluidState().massFraction() gives it, computed once per update.
+    const Evaluation& massFraction(unsigned phaseIdx, unsigned compIdx) const
+    { return massFraction_[phaseIdx][compIdx]; }
+
     /// Whether the primary variables leave any pore space for hydrocarbons,
     /// before the numerical floor is applied. Recomputed on every update.
     bool hasHydrocarbon() const
@@ -734,6 +748,7 @@ private:
     Evaluation porosity_;
     std::array<Evaluation,numPhases> relativePermeability_;
     std::array<Evaluation,numPhases> mobility_;
+    std::array<std::array<Evaluation, numComponents>, numPhases> massFraction_;
 };
 
 } // namespace Opm
