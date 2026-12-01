@@ -334,6 +334,10 @@ protected:
 
     void reorderBack(const Range& reorderedV, Range& v);
 
+    //! \brief Whether apply() runs the triangular solves level by level over
+    //! threads; computes the levels on first use.
+    bool useLevels_();
+
     //! \brief The ILU0 decomposition of the matrix.
     std::unique_ptr<Matrix> ILU_;
     CRS lower_;
@@ -356,6 +360,17 @@ protected:
     MILU_VARIANT milu_;
     bool redBlack_;
     bool reorderSphere_;
+    //! \brief The rows of the forward and backward substitution grouped by
+    //! level: a row only reads rows of earlier levels, so the rows of a level
+    //! are solved in parallel with the same arithmetic as the serial loops.
+    //! lower_, upper_ and inv_ are then stored in this order (position p holds
+    //! row *LevelRows_[p]); level l is positions [start[l], start[l+1]).
+    std::vector<size_type> lowerLevelStart_;
+    std::vector<size_type> lowerLevelRows_;
+    std::vector<size_type> upperLevelStart_;
+    std::vector<size_type> upperLevelRows_;
+    //! \brief -1: not decided yet, 0: serial loops, 1: levels.
+    int levels_ = -1;
 };
 
 } // end namespace Opm
