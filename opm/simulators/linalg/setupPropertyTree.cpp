@@ -400,7 +400,10 @@ setupCPRW(const std::string& /*conf*/, const FlowLinearSolverParameters& p)
     prm.put("preconditioner.verbosity", 0);
     prm.put("preconditioner.coarsesolver.maxiter", 1);
     prm.put("preconditioner.coarsesolver.tol", 1e-1);
-    prm.put("preconditioner.coarsesolver.solver", "loopsolver"s);
+    // One application of the pressure AMG, as the one-iteration loopsolver
+    // computes it (from a zero start vector), without the loopsolver's
+    // residual update and norms that nothing reads.
+    prm.put("preconditioner.coarsesolver.solver", "preconditioner2inverseoperator"s);
     prm.put("preconditioner.coarsesolver.verbosity", 0);
     prm.put("preconditioner.coarsesolver.preconditioner.type", "amg"s);
     setupDuneAMG(prm, "preconditioner.coarsesolver.preconditioner.");
