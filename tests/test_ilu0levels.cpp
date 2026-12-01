@@ -45,7 +45,7 @@ namespace
 using Block = Opm::MatrixBlock<double, 3, 3>;
 using Matrix = Opm::BCRSMatrix<Block>;
 using Vector = Dune::BlockVector<Dune::FieldVector<double, 3>>;
-using ILU = Dune::ParallelOverlappingILU0<Matrix, Vector, Vector, Dune::Amg::SequentialInformation>;
+using ILU = Opm::ParallelOverlappingILU0<Matrix, Vector, Vector, Dune::Amg::SequentialInformation>;
 
 // A structured 30 x 30 x 30 grid numbered layer by layer, 7-point stencil with
 // 3x3 blocks and unsymmetric values: 27,000 rows in 88 levels.
