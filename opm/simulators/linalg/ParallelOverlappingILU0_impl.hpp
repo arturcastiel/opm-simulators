@@ -31,7 +31,12 @@
 #include <opm/simulators/linalg/GraphColoring.hpp>
 #include <opm/simulators/linalg/matrixblock.hh>
 
+#include <algorithm>
 #include <cassert>
+
+#ifdef _OPENMP
+#include <omp.h>
+#endif
 
 namespace Opm
 {
@@ -188,6 +193,68 @@ void convertToCRS(const M& A, CRS& lower, CRS& upper, InvVector& inv)
     upper.rows_[ row+1 ] = colcount;
   }
   assert(colcount == numUpper);
+}
+
+//! \brief convertToCRS with the rows stored in the given orders: position p of
+//! lower holds row lowerRows[p] and position p of upper and inv row
+//! upperRows[p], with the entries of each row in the order convertToCRS uses.
+template<class M, class CRS, class InvVector, class Rows>
+void convertToCRSLevels(const M& A, CRS& lower, CRS& upper, InvVector& inv,
+                        const Rows& lowerRows, const Rows& upperRows)
+{
+  OPM_TIMEBLOCK(convertToCRS);
+  using size_type = typename M :: size_type;
+  const size_type n = A.N();
+  if (n == 0) {
+    return;
+  }
+
+  lower.clear();
+  upper.clear();
+  inv.clear();
+  lower.resize(n);
+  upper.resize(n);
+  inv.resize(n);
+
+  size_type numLower = 0;
+  for (auto i = A.begin(); i != A.end(); ++i) {
+    for (auto j = (*i).begin(); j.index() < i.index(); ++j) {
+      ++numLower;
+    }
+  }
+  lower.reserveAdditional(numLower);
+  upper.reserveAdditional(A.nonzeroes() - numLower - n);
+
+  size_type colcount = 0;
+  lower.rows_[0] = colcount;
+  for (size_type p = 0; p < n; ++p) {
+    const size_type iIndex = lowerRows[p];
+    const auto& row = A[iIndex];
+    for (auto j = row.begin(); j.index() < iIndex; ++j) {
+      lower.push_back(*j, j.index());
+      ++colcount;
+    }
+    lower.rows_[p + 1] = colcount;
+  }
+
+  colcount = 0;
+  upper.rows_[0] = colcount;
+  for (size_type p = 0; p < n; ++p) {
+    const size_type iIndex = upperRows[p];
+    const auto& row = A[iIndex];
+    // the entries right of the diagonal from the last one back, then the
+    // diagonal (its inverse after the factorisation)
+    for (auto j = row.end(); j != row.begin(); ) {
+      --j;
+      if (j.index() == iIndex) {
+        inv[p] = *j;
+        break;
+      }
+      upper.push_back(*j, j.index());
+      ++colcount;
+    }
+    upper.rows_[p + 1] = colcount;
+  }
 }
 
 template <class PI>
@@ -377,6 +444,55 @@ apply (Domain& v, const Range& d)
     if (iEnd != upper_.rows())
     {
         OPM_THROW(std::logic_error,"ILU: number of lower and upper rows must be the same");
+    }
+
+    if (levels_ == 1) {
+        // The serial loops below level by level: each row is solved with the
+        // same operations in the same order, so the result does not depend on
+        // the number of threads.
+#ifdef _OPENMP
+#pragma omp parallel
+#endif
+        {
+            for (size_type l = 0; l + 1 < lowerLevelStart_.size(); ++l) {
+                const long begin = static_cast<long>(lowerLevelStart_[l]);
+                const long end = static_cast<long>(lowerLevelStart_[l + 1]);
+#ifdef _OPENMP
+#pragma omp for schedule(static)
+#endif
+                for (long p = begin; p < end; ++p) {
+                    const size_type i = lowerLevelRows_[p];
+                    dblock rhs( md[ i ] );
+                    for (size_type col = lower_.rows_[ p ]; col < lower_.rows_[ p+1 ]; ++col)
+                    {
+                        lower_.values_[ col ].mmv( mv[ lower_.cols_[ col ] ], rhs );
+                    }
+                    mv[ i ] = rhs;  // Lii = I
+                }
+            }
+            for (size_type l = 0; l + 1 < upperLevelStart_.size(); ++l) {
+                const long begin = static_cast<long>(upperLevelStart_[l]);
+                const long end = static_cast<long>(upperLevelStart_[l + 1]);
+#ifdef _OPENMP
+#pragma omp for schedule(static)
+#endif
+                for (long p = begin; p < end; ++p) {
+                    vblock& vBlock = mv[ upperLevelRows_[p] ];
+                    vblock rhs ( vBlock );
+                    for (size_type col = upper_.rows_[ p ]; col < upper_.rows_[ p+1 ]; ++col)
+                    {
+                        upper_.values_[ col ].mmv( mv[ upper_.cols_[ col ] ], rhs );
+                    }
+                    // apply inverse and store result
+                    inv_[ p ].mv( rhs, vBlock);
+                }
+            }
+        }
+        if( relaxation_ ) {
+            mv *= w_;
+        }
+        reorderBack(mv, v);
+        return;
     }
 
     // lower triangular solve
@@ -606,7 +722,87 @@ update()
     }
 
     // store ILU in simple CRS format
-    detail::convertToCRS(*ILU_, lower_, upper_, inv_);
+    if (useLevels_()) {
+        detail::convertToCRSLevels(*ILU_, lower_, upper_, inv_, lowerLevelRows_, upperLevelRows_);
+    } else {
+        detail::convertToCRS(*ILU_, lower_, upper_, inv_);
+    }
+}
+
+template<class Matrix, class Domain, class Range, class ParallelInfoT>
+bool ParallelOverlappingILU0<Matrix,Domain,Range,ParallelInfoT>::
+useLevels_()
+{
+    if (levels_ >= 0) {
+        return levels_ == 1;
+    }
+    levels_ = 0;
+#ifdef _OPENMP
+    // Serial ILU(0) without reordering on more than one thread, and enough
+    // rows per level to share them out.
+    const size_type n = ILU_ ? ILU_->N() : 0;
+    if (omp_get_max_threads() < 2 || comm_ != nullptr || iluIteration_ != 0 || !ordering_.empty()
+        || milu_ != MILU_VARIANT::ILU || interiorSize_ != n || n < 4096) {
+        return false;
+    }
+    const auto& A = *ILU_;
+    constexpr size_type minRowsPerLevel = 128;
+    // group rows by level; rows of a level keep the order of the serial loop
+    auto group = [n](const std::vector<size_type>& level, size_type numLevels, bool ascending,
+                     std::vector<size_type>& start, std::vector<size_type>& rows)
+    {
+        start.assign(numLevels + 1, 0);
+        for (const auto l : level) {
+            ++start[l + 1];
+        }
+        for (size_type l = 0; l < numLevels; ++l) {
+            start[l + 1] += start[l];
+        }
+        rows.resize(n);
+        std::vector<size_type> next(start.begin(), start.end() - 1);
+        for (size_type k = 0; k < n; ++k) {
+            const size_type i = ascending ? k : n - 1 - k;
+            rows[next[level[i]]++] = i;
+        }
+    };
+    std::vector<size_type> level(n, 0);
+    size_type numLevels = 0;
+    for (auto i = A.begin(); i != A.end(); ++i) {
+        size_type l = 0;
+        for (auto j = (*i).begin(); j.index() < i.index(); ++j) {
+            l = std::max(l, level[j.index()] + 1);
+        }
+        level[i.index()] = l;
+        numLevels = std::max(numLevels, l + 1);
+    }
+    if (numLevels * minRowsPerLevel > n) {
+        return false;
+    }
+    group(level, numLevels, true, lowerLevelStart_, lowerLevelRows_);
+    std::ranges::fill(level, 0);
+    numLevels = 0;
+    for (size_type k = 0; k < n; ++k) {
+        const size_type i = n - 1 - k;
+        size_type l = 0;
+        for (auto j = A[i].begin(); j != A[i].end(); ++j) {
+            if (j.index() > i) {
+                l = std::max(l, level[j.index()] + 1);
+            }
+        }
+        level[i] = l;
+        numLevels = std::max(numLevels, l + 1);
+    }
+    if (numLevels * minRowsPerLevel > n) {
+        lowerLevelStart_.clear();
+        lowerLevelRows_.clear();
+        return false;
+    }
+    group(level, numLevels, false, upperLevelStart_, upperLevelRows_);
+    levels_ = 1;
+    return true;
+#else
+    return false;
+#endif
 }
 
 template<class Matrix, class Domain, class Range, class ParallelInfoT>
