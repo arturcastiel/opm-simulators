@@ -413,7 +413,14 @@ private:
         else {
             // Only the molar volumes are read below: the equation of state
             // is solved on values, and they take the derivatives it implies.
-            paramCache.updatePhasesFromValues(fluidState_);
+            // Its cubics start from the compressibility factors of this
+            // object's last update, set below, where it had one.
+            std::array<Scalar, numPhases> lastRoots{};
+            lastRoots[FluidSystem::oilPhaseIdx]
+                = getValue(fluidState_.compressFactor(FluidSystem::oilPhaseIdx));
+            lastRoots[FluidSystem::gasPhaseIdx]
+                = getValue(fluidState_.compressFactor(FluidSystem::gasPhaseIdx));
+            paramCache.updatePhasesFromValues(fluidState_, &lastRoots);
         }
 
         // Update saturation
