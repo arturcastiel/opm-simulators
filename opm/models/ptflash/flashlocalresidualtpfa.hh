@@ -178,8 +178,8 @@ public:
 
             for (unsigned compIdx = 0; compIdx < numComponents; ++compIdx) {
                 flux[conti0EqIdx + compIdx] += upIsIn
-                    ? massFlux * fs.massFraction(phaseIdx, compIdx)
-                    : massFlux * Toolbox::value(fs.massFraction(phaseIdx, compIdx));
+                    ? massFlux * up.massFraction(phaseIdx, compIdx)
+                    : massFlux * Toolbox::value(up.massFraction(phaseIdx, compIdx));
             }
         }
     }

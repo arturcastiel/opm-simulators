@@ -106,7 +106,7 @@ public:
             for (unsigned compIdx = 0; compIdx < numComponents; ++compIdx) {
                 const unsigned eqIdx = conti0EqIdx + compIdx;
                 storage[eqIdx] +=
-                    Toolbox::template decay<LhsEval>(fs.massFraction(phaseIdx, compIdx)) *
+                    Toolbox::template decay<LhsEval>(intQuants.massFraction(phaseIdx, compIdx)) *
                     Toolbox::template decay<LhsEval>(fs.density(phaseIdx)) *
                     Toolbox::template decay<LhsEval>(fs.saturation(phaseIdx)) *
                     Toolbox::template decay<LhsEval>(intQuants.porosity());
@@ -188,7 +188,7 @@ public:
                 else {
                     for (unsigned compIdx = 0; compIdx < numComponents; ++compIdx) {
                         flux[conti0EqIdx + compIdx] +=
-                            tmp * up.fluidState().massFraction(phaseIdx, compIdx);
+                            tmp * up.massFraction(phaseIdx, compIdx);
                     }
                 }
             }
@@ -204,7 +204,7 @@ public:
                 else {
                     for (unsigned compIdx = 0; compIdx < numComponents; ++compIdx) {
                         flux[conti0EqIdx + compIdx] +=
-                            tmp * Toolbox::value(up.fluidState().massFraction(phaseIdx, compIdx));
+                            tmp * Toolbox::value(up.massFraction(phaseIdx, compIdx));
                     }
                 }
             }
