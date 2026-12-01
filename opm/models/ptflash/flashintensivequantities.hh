@@ -267,12 +267,14 @@ public:
         const FlashIntensiveQuantities* hint = previousL > 0 && previousL < 1 ? this : nullptr;
         if (hint) {
             // The flash leaves the K-values it started from in the fluid state, so
-            // take the converged ones from its phase compositions.
+            // take the converged ones from its phase compositions, on values: the
+            // flash reads those only.
             for (unsigned compIdx = 0; compIdx < numComponents; ++compIdx) {
                 fluidState_.setKvalue(
                     compIdx,
-                    fluidState_.moleFraction(FluidSystem::gasPhaseIdx, compIdx)
-                        / fluidState_.moleFraction(FluidSystem::oilPhaseIdx, compIdx));
+                    Evaluation(getValue(fluidState_.moleFraction(FluidSystem::gasPhaseIdx, compIdx))
+                               / getValue(fluidState_.moleFraction(FluidSystem::oilPhaseIdx,
+                                                                   compIdx))));
             }
         }
 
