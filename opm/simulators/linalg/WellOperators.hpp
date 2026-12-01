@@ -32,7 +32,9 @@
 #include <dune/common/shared_ptr.hh>
 #include <dune/istl/paamg/smoother.hh>
 
+#include <algorithm>
 #include <cstddef>
+#include <vector>
 
 namespace Opm {
 
@@ -102,11 +104,19 @@ public:
             scaleAddRes_.resize(y.size());
         }
 
-        scaleAddRes_ = 0.0;
+        // apply() writes to the perforated cells only, so scaleAddRes_ is
+        // cleared and added to y on those cells: everywhere else the full
+        // vector operations would add alpha * 0.
+        touchedCells(touched_);
+        for (const auto cell : touched_) {
+            scaleAddRes_[cell] = 0.0;
+        }
         // scaleAddRes_  = - C D^-1 B x
         apply(x, scaleAddRes_);
         // Ax = Ax + alpha * scaleAddRes_
-        y.axpy(alpha, scaleAddRes_);
+        for (const auto cell : touched_) {
+            y[cell].axpy(alpha, scaleAddRes_[cell]);
+        }
     }
 
     /// Category for operator.
@@ -142,6 +152,19 @@ public:
 protected:
     const WellModel& wellMod_;
 
+    //! The cells apply() writes to, sorted, each once.
+    virtual void touchedCells(std::vector<std::size_t>& cells) const
+    {
+        cells.clear();
+        for (const auto& well : this->wellMod_) {
+            for (const auto cell : well->cells()) {
+                cells.push_back(static_cast<std::size_t>(cell));
+            }
+        }
+        std::ranges::sort(cells);
+        cells.erase(std::unique(cells.begin(), cells.end()), cells.end());
+    }
+
     template<class WellType, class ArrayType>
     void applySingleWell(const X& x, Y& y,
                          const WellType& well,
@@ -171,6 +194,7 @@ protected:
     mutable X x_local_{};
     mutable Y Ax_local_{};
     mutable Y scaleAddRes_{};
+    mutable std::vector<std::size_t> touched_{};
 };
 
 template <class WellModel, class X, class Y>
@@ -197,6 +221,24 @@ public:
         }
     }
 
+protected:
+    void touchedCells(std::vector<std::size_t>& cells) const override
+    {
+        cells.clear();
+        std::size_t well_index = 0;
+        for (const auto& well : this->wellMod_) {
+            if (this->wellMod_.well_domain().at(well->name()) == domainIndex_) {
+                for (const auto cell : this->wellMod_.well_local_cells()[well_index]) {
+                    cells.push_back(static_cast<std::size_t>(cell));
+                }
+            }
+            ++well_index;
+        }
+        std::ranges::sort(cells);
+        cells.erase(std::unique(cells.begin(), cells.end()), cells.end());
+    }
+
+public:
     void addWellPressureEquations(PressureMatrix& jacobian,
                                   const X& weights,
                                   const bool use_well_weights,
