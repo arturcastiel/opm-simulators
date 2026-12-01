@@ -138,6 +138,8 @@ AMGHelper<Operator, Comm, Matrix, Vector>::criterion(const PropertyTree& prm)
     criterion.setMaxConnectivity(prm.get<int>("maxconnectivity", 15));
     criterion.setMaxAggregateSize(prm.get<int>("maxaggsize", 6));
     criterion.setMinAggregateSize(prm.get<int>("minaggsize", 4));
+    // Visits of the next coarser level per cycle: 1 is a V-cycle, 2 a W-cycle.
+    criterion.setGamma(prm.get<int>("gamma", 1));
     setUseFixedOrder(criterion, true); // If possible, set flag to ensure that the matrices in the AMG hierarchy are constructed with deterministic indices.
     return criterion;
 }
