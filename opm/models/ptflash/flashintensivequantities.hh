@@ -38,6 +38,7 @@
 #include <opm/material/Constants.hpp>
 #include <opm/material/common/MathToolbox.hpp>
 #include <opm/material/common/Valgrind.hpp>
+#include <opm/material/constraintsolvers/PTFlashCache.hpp>
 #include <opm/material/constraintsolvers/PTFlashMethod.hpp>
 #include <opm/material/fluidstates/CompositionalFluidState.hpp>
 
@@ -311,8 +312,13 @@ private:
             OpmLog::debug(fmt::format("Updating the intensive quantities for cell {}",
                                       globalIdx));
         }
-        FlashSolver::solve(fluidState_, ptFlashMethod, flashTolerance, eosRegionIdx,
-                           flashVerbosity);
+        {
+            // the flash cache, if switched on, for this cell's flash
+            const PTFlashCacheScope<Scalar, numComponents> cacheScope(flashCacheCell_, globalIdx,
+                                                                      hint != nullptr);
+            FlashSolver::solve(fluidState_, ptFlashMethod, flashTolerance, eosRegionIdx,
+                               flashVerbosity);
+        }
 
         if (flashVerbosity >= 5) {
             std::string phaseCompositions;
@@ -514,6 +520,7 @@ private:
     bool hasHydrocarbon_{true};
     DimMatrix intrinsicPerm_;
     FluidState fluidState_;
+    PTFlashCacheCell<Scalar, numComponents> flashCacheCell_;
     Evaluation porosity_;
     std::array<Evaluation,numPhases> relativePermeability_;
     std::array<Evaluation,numPhases> mobility_;
