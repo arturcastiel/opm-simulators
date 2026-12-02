@@ -176,7 +176,24 @@ protected:
                         FlowGenericVanguard::ParallelWellStruct& parallelWells,
                         const int                                numJacobiBlocks,
                         const bool                               enableEclOutput,
-                        const std::string&                       cellWeightsFile = {});
+                        const std::string&                       cellWeightsFile);
+
+    //! As above, without partition cell weights.
+    void doLoadBalance_(const Dune::EdgeWeightMethod             edgeWeightsMethod,
+                        const bool                               ownersFirst,
+                        const bool                               addCorners,
+                        const int                                numOverlap,
+                        const Dune::PartitionMethod              partitionMethod,
+                        const bool                               serialPartitioning,
+                        const bool                               enableDistributedWells,
+                        const bool                               allowSplittingInactiveWells,
+                        const double                             imbalanceTol,
+                        const GridView&                          gridView,
+                        const Schedule&                          schedule,
+                        EclipseState&                            eclState,
+                        FlowGenericVanguard::ParallelWellStruct& parallelWells,
+                        const int                                numJacobiBlocks,
+                        const bool                               enableEclOutput);
 
     void distributeFieldProps_(EclipseState& eclState);
 

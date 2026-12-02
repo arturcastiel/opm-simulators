@@ -346,6 +346,31 @@ doLoadBalance_(const Dune::EdgeWeightMethod             edgeWeightsMethod,
 }
 
 template<class ElementMapper, class GridView, class Scalar>
+void GenericCpGridVanguard<ElementMapper, GridView, Scalar>::
+doLoadBalance_(const Dune::EdgeWeightMethod             edgeWeightsMethod,
+               const bool                               ownersFirst,
+               const bool                               addCorners,
+               const int                                numOverlap,
+               const Dune::PartitionMethod              partitionMethod,
+               const bool                               serialPartitioning,
+               const bool                               enableDistributedWells,
+               const bool                               allowSplittingInactiveWells,
+               const double                             imbalanceTol,
+               const GridView&                          gridView,
+               const Schedule&                          schedule,
+               EclipseState&                            eclState1,
+               FlowGenericVanguard::ParallelWellStruct& parallelWells,
+               const int                                numJacobiBlocks,
+               const bool                               enableEclOutput)
+{
+    this->doLoadBalance_(edgeWeightsMethod, ownersFirst, addCorners, numOverlap,
+                         partitionMethod, serialPartitioning, enableDistributedWells,
+                         allowSplittingInactiveWells, imbalanceTol, gridView, schedule,
+                         eclState1, parallelWells, numJacobiBlocks, enableEclOutput,
+                         /* cellWeightsFile = */ std::string{});
+}
+
+template<class ElementMapper, class GridView, class Scalar>
 void GenericCpGridVanguard<ElementMapper,GridView,Scalar>::
 distributeFieldProps_(EclipseState& eclState1)
 {
