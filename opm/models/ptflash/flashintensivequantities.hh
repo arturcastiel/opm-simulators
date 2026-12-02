@@ -206,9 +206,9 @@ public:
                 }
                 settings.enthalpyPrimary = variable == "enthalpy";
                 settings.phShadow = !settings.enthalpyPrimary
-                    && Parameters::Get<Parameters::FlashPHShadow>();
+                    && Parameters::Get<Parameters::FlashPhShadow>();
                 settings.phTemperatureTolerance
-                    = Parameters::Get<Parameters::FlashPHTemperatureTolerance<Scalar>>();
+                    = Parameters::Get<Parameters::FlashPhTemperatureTolerance<Scalar>>();
             }
             return settings;
         }

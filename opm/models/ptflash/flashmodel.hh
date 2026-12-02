@@ -259,11 +259,11 @@ public:
                 ("The energy primary variable: 'temperature', or 'enthalpy' (the molar "
                  "enthalpy of the hydrocarbon mixture, whose temperature an isenthalpic flash "
                  "finds)");
-            Parameters::Register<Parameters::FlashPHShadow>
+            Parameters::Register<Parameters::FlashPhShadow>
                 ("With the temperature primary, also run the isenthalpic flash of every cell "
                  "on the enthalpy of its flashed state and report its cost and agreement; the "
                  "simulation does not use it");
-            Parameters::Register<Parameters::FlashPHTemperatureTolerance<Scalar>>
+            Parameters::Register<Parameters::FlashPhTemperatureTolerance<Scalar>>
                 ("Temperature tolerance [K] of the isenthalpic flash");
         }
 

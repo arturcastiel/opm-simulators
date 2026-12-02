@@ -59,11 +59,11 @@ struct EnergyPrimaryVariable { static constexpr auto value = "temperature"; };
 //! With the temperature primary: also run the isenthalpic flash of every cell
 //! on the enthalpy of its flashed state, for its cost and agreement only; the
 //! simulation does not use the result
-struct FlashPHShadow { static constexpr bool value = false; };
+struct FlashPhShadow { static constexpr bool value = false; };
 
 //! Temperature tolerance [K] of the isenthalpic flash
 template <class Scalar>
-struct FlashPHTemperatureTolerance { static constexpr Scalar value = 1e-8; };
+struct FlashPhTemperatureTolerance { static constexpr Scalar value = 1e-8; };
 
 } // namespace Opm::Parameters
 
