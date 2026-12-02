@@ -1058,6 +1058,7 @@ macro(opm-simulators_targets_hook)
     SOURCES
       flowexperimental/comp/flow_comp3_2p_thermal.cpp
       flowexperimental/comp/flow_comp_dispatch3_2p_thermal.cpp
+      flowexperimental/comp/flow_comp_thermal_laws.cpp
       $<TARGET_OBJECTS:moduleVersion>
     LIBRARIES
       opmsimulators

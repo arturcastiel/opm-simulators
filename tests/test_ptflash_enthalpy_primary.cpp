@@ -102,12 +102,12 @@ void setFeed(FS& fs, Scalar p, const std::array<Scalar, numComponents>& z, Scala
     for (unsigned phaseIdx = 0; phaseIdx < 2; ++phaseIdx) {
         fs.setPressure(phaseIdx, p);
     }
+    fs.setTemperature(T);  // before Wilson's ratios, which depend on it
     for (int c = 0; c < numComponents; ++c) {
         fs.setMoleFraction(c, z[c]);
         fs.setKvalue(c, fs.wilsonK_(c, 0));
     }
     fs.setLvalue(-1.0);
-    fs.setTemperature(T);
 }
 
 // The molar enthalpy of the mixture at (p, T, z), on the isenthalpic flash's model.
@@ -160,6 +160,7 @@ Result splitAt(Scalar p, const std::array<Scalar, numComponents>& z, Scalar h, S
     fs.setMoleFraction(0, z0);
     fs.setMoleFraction(1, z1);
     fs.setMoleFraction(2, 1.0 - z0 - z1);
+    fs.setTemperature(Eval(T));  // Wilson's ratios depend on it; splitAtTemperature() seeds it
     for (int c = 0; c < numComponents; ++c) {
         fs.setKvalue(c, fs.wilsonK_(c, 0));
     }
