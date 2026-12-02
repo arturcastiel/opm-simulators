@@ -31,6 +31,8 @@
 #define OPM_PTFLASH_LOCAL_RESIDUAL_TPFA_HH
 
 #include <opm/models/ptflash/flashlocalresidual.hh>
+#include <opm/models/ptflash/grav9trace.hh>
+#include <cstdio>
 
 #include <opm/input/eclipse/EclipseState/Grid/FaceDir.hpp>
 #include <opm/input/eclipse/Schedule/BCState.hpp>
@@ -160,6 +162,14 @@ public:
             const bool upIsIn = static_cast<unsigned>(upIdx) == interiorIdx;
             const IntensiveQuantities& up = upIsIn ? intQuantsIn : intQuantsEx;
             const auto& fs = up.fluidState();
+            if (grav9::traceOn()) {
+                std::printf("G9 FACE %u-%u ph=%u up=%s dP=%.8e rhoIn=%.8g rhoEx=%.8g mobUp=%.6g dZg=%.6g\n",
+                            globalIndexIn, globalIndexEx, phaseIdx, upIsIn ? "in" : "ex",
+                            Toolbox::value(pressureDifference),
+                            Toolbox::value(intQuantsIn.fluidState().density(phaseIdx)),
+                            Toolbox::value(intQuantsEx.fluidState().density(phaseIdx)),
+                            Toolbox::value(up.mobility(phaseIdx, nbInfo.faceDir)), nbInfo.dZg);
+            }
 
             const Evaluation volumeFlux = upIsIn
                 ? pressureDifference * up.mobility(phaseIdx, nbInfo.faceDir) * transMult * transFactor

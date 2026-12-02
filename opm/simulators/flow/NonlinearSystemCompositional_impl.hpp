@@ -38,6 +38,8 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdio>
+#include <opm/models/ptflash/grav9trace.hh>
 #include <stdexcept>
 
 namespace Opm {
@@ -87,6 +89,11 @@ prepareStep(const SimulatorTimerInterface& timer)
 
     this->simulator_.setTime(timer.simulationTimeElapsed());
     this->simulator_.setTimeStepSize(timer.currentStepLength());
+    grav9::traceOn() = timer.currentStepLength() < grav9::dtMax();
+    grav9::iteration() = 0;
+    if (grav9::traceOn()) {
+        std::printf("G9 STEP t=%.10g dt=%.6g\n", timer.simulationTimeElapsed(), timer.currentStepLength());
+    }
 
     this->simulator_.problem().resetIterationForNewTimestep();
     this->simulator_.problem().beginTimeStep();
@@ -141,9 +148,16 @@ initialLinearization(SimulatorReportSingle& report,
     const bool wellConverged = this->wellModel().getWellConvergence();
     report.converged = convrep.converged() && wellConverged &&
                        this->simulator_.problem().iterationContext().iteration() >= minIter;
+    const bool resConvergedG9 = convrep.converged();
+    bool statusSwitchG9 = false;
     // a well stopped or reopened here needs more iterations with its new status
     if (report.converged && this->wellModel().updateWellStatusAtConvergence()) {
         report.converged = false;
+        statusSwitchG9 = true;
+    }
+    if (grav9::traceOn()) {
+        std::printf("G9 CONV res=%d well=%d statusSwitch=%d converged=%d\n",
+                    resConvergedG9, wellConverged, statusSwitchG9, report.converged);
     }
 
     this->convergence_reports_.back().report.push_back(std::move(convrep));
@@ -193,6 +207,9 @@ nonlinearIterationNewton(const SimulatorTimerInterface& timer,
     SimulatorReportSingle report;
     Dune::Timer perfTimer;
 
+    if (grav9::traceOn()) {
+        std::printf("G9 ITER %d\n", grav9::iteration()++);
+    }
     this->initialLinearization(report,
                                this->param_.newton_min_iter_,
                                this->param_.newton_max_iter_,
@@ -346,6 +363,13 @@ reservoirResidualMetrics() const
         // volume when the residual holds total rates.
         const Scalar volume = volumetricResidual ? 1.0 : model.dofTotalVolume(dofIdx);
         const auto& localResidual = residual[dofIdx];
+        if (grav9::traceOn()) {
+            std::printf("G9 RES cell=%u", dofIdx);
+            for (int eqIdx = 0; eqIdx < numEq; ++eqIdx) {
+                std::printf(" %.6e", localResidual[eqIdx] / volume * model.eqWeight(dofIdx, eqIdx));
+            }
+            std::printf("\n");
+        }
         for (int eqIdx = 0; eqIdx < numEq; ++eqIdx) {
             residualMetrics[eqIdx] = std::max(
                 residualMetrics[eqIdx],

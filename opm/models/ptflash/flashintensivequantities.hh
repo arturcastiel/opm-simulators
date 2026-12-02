@@ -48,6 +48,8 @@
 
 #include <opm/models/ptflash/flashindices.hh>
 #include <opm/models/ptflash/flashparameters.hh>
+#include <opm/models/ptflash/grav9trace.hh>
+#include <cstdio>
 
 #include <fmt/format.h>
 
@@ -237,6 +239,19 @@ public:
                         rockCompressibility > 0.0 ? problem.rockReferencePressure(globalIdx) : 0.0);
 
         intrinsicPerm_ = problem.intrinsicPermeability(globalIdx);
+        if (grav9::traceOn() && timeIdx == 0) {
+            const auto& fs = fluidState_;
+            std::printf("G9 CELL %u warm=%d prevL=%.6g p=%.10g z=%.10g,%.10g L=%.10g So=%.8g Sg=%.8g "
+                        "rhoO=%.8g rhoG=%.8g muO=%.6g muG=%.6g krO=%.6g krG=%.6g\n",
+                        globalIdx, hint != nullptr, previousL,
+                        getValue(fs.pressure(0)), getValue(fs.moleFraction(0)), getValue(fs.moleFraction(1)),
+                        getValue(fs.L()),
+                        getValue(fs.saturation(FluidSystem::oilPhaseIdx)), getValue(fs.saturation(FluidSystem::gasPhaseIdx)),
+                        getValue(fs.density(FluidSystem::oilPhaseIdx)), getValue(fs.density(FluidSystem::gasPhaseIdx)),
+                        getValue(fs.viscosity(FluidSystem::oilPhaseIdx)), getValue(fs.viscosity(FluidSystem::gasPhaseIdx)),
+                        getValue(relativePermeability_[FluidSystem::oilPhaseIdx]),
+                        getValue(relativePermeability_[FluidSystem::gasPhaseIdx]));
+        }
     }
 
 private:

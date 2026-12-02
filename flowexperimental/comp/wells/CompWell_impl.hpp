@@ -21,6 +21,8 @@
 #include <fmt/ranges.h>
 
 #include <opm/simulators/wells/WellHelpers.hpp>
+#include <opm/models/ptflash/grav9trace.hh>
+#include <cstdio>
 
 #include <opm/common/ErrorMacros.hpp>
 #include <opm/common/Exceptions.hpp>
@@ -309,6 +311,17 @@ updateWellboreContents()
     this->mass_fractions_ = contents.mass_fractions;
     this->water_mass_fraction_ = contents.water_mass_fraction;
     this->fluid_density_ = contents.density;
+    if (grav9::traceOn()) {
+        auto fs = this->primary_variables_.template toFluidState<EvalWell>(eos_region_);
+        flashFluidState_(fs);
+        std::printf("G9 WELLBORE %s bhp=%.10g z=%.8g,%.8g L=%.6g So=%.6g rhoO=%.8g rhoG=%.8g ZL=%.6g ZV=%.6g density=%.8g\n",
+                    this->name().c_str(), getValue(this->primary_variables_.getBhp()),
+                    getValue(fs.moleFraction(0)), getValue(fs.moleFraction(1)),
+                    getValue(fs.L()), getValue(fs.saturation(FluidSystem::oilPhaseIdx)),
+                    getValue(fs.density(FluidSystem::oilPhaseIdx)), getValue(fs.density(FluidSystem::gasPhaseIdx)),
+                    getValue(fs.compressFactor(FluidSystem::oilPhaseIdx)), getValue(fs.compressFactor(FluidSystem::gasPhaseIdx)),
+                    getValue(this->fluid_density_));
+    }
 }
 
 template <typename TypeTag>
@@ -774,6 +787,10 @@ iterateWellEq(const Simulator& simulator,
         // converged. Before that they come from the initial guess or combine
         // the latest total rate with the previous surface split.
         const bool converged = this->getConvergence();
+        if (grav9::traceOn()) {
+            std::printf("G9 WELLIT %s it=%d converged=%d bhp=%.10g\n", this->name().c_str(), it, converged,
+                        getValue(this->primary_variables_.getBhp()));
+        }
         if (converged
             && !updateWellControl(summary_state, well_state, /*check_rate_limits=*/true,
                                   allow_status_change)) {
