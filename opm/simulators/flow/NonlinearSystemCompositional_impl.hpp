@@ -30,6 +30,8 @@
 #include <opm/common/ErrorMacros.hpp>
 #include <opm/common/OpmLog/OpmLog.hpp>
 
+#include <fmt/format.h>
+
 #include <opm/models/utils/parametersystem.hpp>
 
 #include <opm/simulators/linalg/FlowLinearSolverParameters.hpp>
@@ -38,6 +40,8 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdlib>
+#include <string>
 #include <stdexcept>
 
 namespace Opm {
@@ -327,6 +331,9 @@ reservoirResidualMetrics() const
     const auto& constraintsMap = model.linearizer().constraintsMap();
 
     std::vector<Scalar> residualMetrics(numEq, 0.0);
+    // therm7 diagnosis: with THERM7_WORST set, the cell of the largest residual of each equation
+    static const bool reportWorst = std::getenv("THERM7_WORST") != nullptr;
+    std::vector<unsigned> worstCell(numEq, 0);
     constexpr bool volumetricResidual = getPropValue<TypeTag, Properties::UseVolumetricResidual>();
 
     // Ghost-cell residuals may omit fluxes from neighbors beyond the overlap.
@@ -347,9 +354,28 @@ reservoirResidualMetrics() const
         const Scalar volume = volumetricResidual ? 1.0 : model.dofTotalVolume(dofIdx);
         const auto& localResidual = residual[dofIdx];
         for (int eqIdx = 0; eqIdx < numEq; ++eqIdx) {
-            residualMetrics[eqIdx] = std::max(
-                residualMetrics[eqIdx],
-                std::abs(localResidual[eqIdx] / volume * model.eqWeight(dofIdx, eqIdx)));
+            const Scalar metric = std::abs(localResidual[eqIdx] / volume * model.eqWeight(dofIdx, eqIdx));
+            if (metric > residualMetrics[eqIdx]) {
+                residualMetrics[eqIdx] = metric;
+                worstCell[eqIdx] = dofIdx;
+            }
+        }
+    }
+    if (reportWorst) {
+        for (int eqIdx = 0; eqIdx < numEq; ++eqIdx) {
+            const unsigned cell = worstCell[eqIdx];
+            const auto* iq = model.cachedIntensiveQuantities(cell, /*timeIdx=*/0);
+            std::string state;
+            if (iq) {
+                const auto& fs = iq->fluidState();
+                state = fmt::format("p {:.6g} T {:.6g} L {:.6g} Sg {:.6g} z", getValue(fs.pressure(0)),
+                                    getValue(fs.temperature(0)), getValue(fs.L()), getValue(fs.saturation(1)));
+                for (int c = 0; c < FluidSystem::numComponents; ++c) {
+                    state += fmt::format(" {:.8g}", getValue(fs.moleFraction(c)));
+                }
+            }
+            OpmLog::debug(fmt::format("THERM7 worst eq {} cell {} metric {:.4g} {}", eqIdx, cell,
+                                      residualMetrics[eqIdx], state));
         }
     }
 
