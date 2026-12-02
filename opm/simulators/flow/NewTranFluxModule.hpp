@@ -54,6 +54,7 @@
 #include <opm/models/utils/signum.hh>
 
 #include <algorithm>
+#include <cstdlib>
 #include <array>
 
 namespace Opm {
@@ -378,6 +379,20 @@ public:
             constexpr Scalar minSatSum = 1e-10;
             if (Toolbox::value(satIn) + satEx > minSatSum) {
                 rhoAvg = (satIn * rhoIn + satEx * rhoEx) / (satIn + satEx);
+            }
+        }
+
+        // grav9 diagnosis (not for merging): with GRAV9_ABSENT set, a phase absent on one
+        // side takes the density of the side that has it; otherwise the arithmetic average.
+        static const bool grav9Absent = std::getenv("GRAV9_ABSENT") != nullptr;
+        if (grav9Absent && !moduleParams.saturationWeightedDensity) {
+            const Scalar satIn = Toolbox::value(intQuantsIn.fluidState().saturation(phaseIdx));
+            const Scalar satEx = Toolbox::value(intQuantsEx.fluidState().saturation(phaseIdx));
+            if (satIn <= 0.0 && satEx > 0.0) {
+                rhoAvg = rhoEx;
+            }
+            else if (satEx <= 0.0 && satIn > 0.0) {
+                rhoAvg = rhoIn;
             }
         }
 
