@@ -399,8 +399,17 @@ private:
         // Update phases
         // the water properties of the cell's PVT region
         paramCache.setPvtRegionIndex(pvtRegionIdx);
-        paramCache.updatePhase(fluidState_, FluidSystem::oilPhaseIdx);
-        paramCache.updatePhase(fluidState_, FluidSystem::gasPhaseIdx);
+        // The translated molar volumes, compressibility factors, densities and
+        // viscosities of the oil and the gas phase: from the fluid system's
+        // generated derivatives where it gives them, assembled with the
+        // derivatives of the phase compositions and the pressure, otherwise
+        // with automatic differentiation through the parameter cache.
+        HydrocarbonProperties properties;
+        if (!generatedProperties_(eosRegionIdx, properties)) {
+            paramCache.updatePhase(fluidState_, FluidSystem::oilPhaseIdx);
+            paramCache.updatePhase(fluidState_, FluidSystem::gasPhaseIdx);
+            automaticProperties_(paramCache, properties);
+        }
 
         // Update saturation
         Evaluation Sw = 0.0;
@@ -408,8 +417,8 @@ private:
             Sw = priVars.makeEvaluation(water0Idx, timeIdx);
         }
         const Evaluation L = fluidState_.L();
-        const Evaluation Vm_L = paramCache.correctedMolarVolume(FluidSystem::oilPhaseIdx);
-        const Evaluation Vm_V = paramCache.correctedMolarVolume(FluidSystem::gasPhaseIdx);
+        const Evaluation& Vm_L = properties.correctedMolarVolume[FluidSystem::oilPhaseIdx];
+        const Evaluation& Vm_V = properties.correctedMolarVolume[FluidSystem::gasPhaseIdx];
 
         // Every component storage term is proportional to the pore-space share
         // occupied by hydrocarbons. If a cell holds only water, a zero share
@@ -440,15 +449,10 @@ private:
 
         // The compressibility factor comes from the unshifted EOS root, unlike
         // the saturations above.
-        const Scalar R = Opm::Constants<Scalar>::R;
-        const Evaluation Z_L = (paramCache.molarVolume(FluidSystem::oilPhaseIdx) *
-                                fluidState_.pressure(FluidSystem::oilPhaseIdx)) /
-                               (R * fluidState_.temperature(FluidSystem::oilPhaseIdx));
-        const Evaluation Z_V = (paramCache.molarVolume(FluidSystem::gasPhaseIdx) *
-                                fluidState_.pressure(FluidSystem::gasPhaseIdx)) /
-                               (R * fluidState_.temperature(FluidSystem::gasPhaseIdx));
-        fluidState_.setCompressFactor(FluidSystem::oilPhaseIdx, Z_L);
-        fluidState_.setCompressFactor(FluidSystem::gasPhaseIdx, Z_V);
+        fluidState_.setCompressFactor(FluidSystem::oilPhaseIdx,
+                                      properties.compressFactor[FluidSystem::oilPhaseIdx]);
+        fluidState_.setCompressFactor(FluidSystem::gasPhaseIdx,
+                                      properties.compressFactor[FluidSystem::gasPhaseIdx]);
 
         if (flashVerbosity >= 5) {
             OpmLog::debug(fmt::format("Flash phase properties for cell {}: "
@@ -470,18 +474,133 @@ private:
                                             materialParams, fluidState_);
         Valgrind::CheckDefined(relativePermeability_);
 
-        // set the phase viscosity and density; the parameter cache already holds
-        // both hydrocarbon phases at their final composition and pressure
+        // set the phase viscosity and density; those of the hydrocarbon phases
+        // are above, the water's come from its PVT region
         for (unsigned phaseIdx = 0; phaseIdx < numPhases; ++phaseIdx) {
-            const Evaluation& mu = FluidSystem::viscosity(fluidState_, paramCache, phaseIdx);
+            const bool hydrocarbon = phaseIdx == static_cast<unsigned>(FluidSystem::oilPhaseIdx)
+                || phaseIdx == static_cast<unsigned>(FluidSystem::gasPhaseIdx);
+            const Evaluation mu = hydrocarbon
+                ? properties.viscosity[phaseIdx]
+                : FluidSystem::viscosity(fluidState_, paramCache, phaseIdx);
 
             fluidState_.setViscosity(phaseIdx, mu);
 
             mobility_[phaseIdx] = relativePermeability_[phaseIdx] / mu;
             Valgrind::CheckDefined(mobility_[phaseIdx]);
 
-            const Evaluation& rho = FluidSystem::density(fluidState_, paramCache, phaseIdx);
+            const Evaluation rho = hydrocarbon
+                ? properties.density[phaseIdx]
+                : FluidSystem::density(fluidState_, paramCache, phaseIdx);
             fluidState_.setDensity(phaseIdx, rho);
+        }
+    }
+
+    //! The properties of the hydrocarbon phases after the flash, by phase index.
+    struct HydrocarbonProperties
+    {
+        std::array<Evaluation, numPhases> correctedMolarVolume;
+        std::array<Evaluation, numPhases> compressFactor;
+        std::array<Evaluation, numPhases> density;
+        std::array<Evaluation, numPhases> viscosity;
+    };
+
+    //! Whether the fluid system gives the hydrocarbon phase properties with
+    //! their derivatives in the phase compositions and pressure on values.
+    static constexpr bool hasGeneratedProperties_
+        = requires(const ScalarFluidState& fluidState,
+                   const typename FluidSystem::template ParameterCache<Scalar>& cache,
+                   typename FluidSystem::PhasePropertyValues& values,
+                   typename FluidSystem::PhasePropertySlopes& slopes) {
+              FluidSystem::phasePropertyDerivatives(fluidState, cache, 0u, values, slopes);
+          };
+
+    /*!
+     * \brief The hydrocarbon phase properties from the fluid system's
+     *        derivatives on values (phasePropertyDerivatives()) and, by the
+     *        chain rule, the derivatives of the phase compositions and pressure
+     *        that the flash gave the fluid state: the same values and
+     *        derivatives as automaticProperties_() to round-off.
+     *
+     * \return false where the fluid system does not give them for a phase, at
+     *         a temperature with derivatives, and with the energy or diffusion
+     *         module, which read the parameter cache.
+     */
+    bool generatedProperties_(const unsigned eosRegionIdx, HydrocarbonProperties& properties) const
+    {
+        if constexpr (enableEnergy || enableDiffusion || !hasGeneratedProperties_) {
+            return false;
+        }
+        else {
+            const Evaluation& temperature = fluidState_.temperature(0);
+            for (int k = 0; k < temperature.size(); ++k) {
+                if (temperature.derivative(k) != 0.0) {
+                    return false;
+                }
+            }
+            ScalarFluidState values;
+            values.setTemperature(getValue(temperature));
+            typename FluidSystem::template ParameterCache<Scalar> cache(eosRegionIdx);
+            for (const unsigned phaseIdx : {static_cast<unsigned>(FluidSystem::oilPhaseIdx),
+                                            static_cast<unsigned>(FluidSystem::gasPhaseIdx)}) {
+                values.setPressure(phaseIdx, getValue(fluidState_.pressure(phaseIdx)));
+                for (unsigned compIdx = 0; compIdx < numComponents; ++compIdx) {
+                    values.setMoleFraction(phaseIdx, compIdx,
+                                           getValue(fluidState_.moleFraction(phaseIdx, compIdx)));
+                }
+                cache.updatePhase(values, phaseIdx);
+                typename FluidSystem::PhasePropertyValues value;
+                typename FluidSystem::PhasePropertySlopes slope;
+                if (!FluidSystem::phasePropertyDerivatives(values, cache, phaseIdx, value, slope)) {
+                    return false;
+                }
+                properties.correctedMolarVolume[phaseIdx]
+                    = chainRule_(value[FluidSystem::correctedMolarVolumeIdx],
+                                 slope[FluidSystem::correctedMolarVolumeIdx], phaseIdx);
+                properties.compressFactor[phaseIdx]
+                    = chainRule_(value[FluidSystem::compressFactorIdx],
+                                 slope[FluidSystem::compressFactorIdx], phaseIdx);
+                properties.density[phaseIdx] = chainRule_(value[FluidSystem::densityIdx],
+                                                          slope[FluidSystem::densityIdx], phaseIdx);
+                properties.viscosity[phaseIdx]
+                    = chainRule_(value[FluidSystem::viscosityIdx],
+                                 slope[FluidSystem::viscosityIdx], phaseIdx);
+            }
+            return true;
+        }
+    }
+
+    //! A property of a phase with the derivatives it has through the phase's
+    //! mole fractions and pressure: slope[j] is its derivative in x_j,
+    //! slope[numComponents] in the pressure.
+    template <class Slopes>
+    Evaluation chainRule_(const Scalar value, const Slopes& slope, const unsigned phaseIdx) const
+    {
+        Evaluation result(value);
+        const Evaluation& pressure = fluidState_.pressure(phaseIdx);
+        for (int k = 0; k < result.size(); ++k) {
+            Scalar derivative = slope[numComponents] * pressure.derivative(k);
+            for (unsigned compIdx = 0; compIdx < numComponents; ++compIdx) {
+                derivative += slope[compIdx] * fluidState_.moleFraction(phaseIdx, compIdx).derivative(k);
+            }
+            result.setDerivative(k, derivative);
+        }
+        return result;
+    }
+
+    //! The hydrocarbon phase properties with automatic differentiation, from
+    //! the parameter cache updated for both phases.
+    void automaticProperties_(const ParameterCache& paramCache,
+                              HydrocarbonProperties& properties) const
+    {
+        const Scalar R = Opm::Constants<Scalar>::R;
+        for (const unsigned phaseIdx : {static_cast<unsigned>(FluidSystem::oilPhaseIdx),
+                                        static_cast<unsigned>(FluidSystem::gasPhaseIdx)}) {
+            properties.correctedMolarVolume[phaseIdx] = paramCache.correctedMolarVolume(phaseIdx);
+            properties.compressFactor[phaseIdx]
+                = (paramCache.molarVolume(phaseIdx) * fluidState_.pressure(phaseIdx))
+                / (R * fluidState_.temperature(phaseIdx));
+            properties.viscosity[phaseIdx] = FluidSystem::viscosity(fluidState_, paramCache, phaseIdx);
+            properties.density[phaseIdx] = FluidSystem::density(fluidState_, paramCache, phaseIdx);
         }
     }
 
