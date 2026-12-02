@@ -38,6 +38,7 @@
 #include <opm/material/Constants.hpp>
 #include <opm/material/common/MathToolbox.hpp>
 #include <opm/material/common/Valgrind.hpp>
+#include <opm/material/constraintsolvers/PTFlashCertificate.hpp>
 #include <opm/material/constraintsolvers/PTFlashMethod.hpp>
 #include <opm/material/fluidstates/CompositionalFluidState.hpp>
 
@@ -386,6 +387,9 @@ private:
             OpmLog::debug(fmt::format("Updating the intensive quantities for cell {}",
                                       globalIdx));
         }
+        // the certified stability skip, if switched on, for this cell's flash
+        const PTFlashCertificateScope<Scalar, numComponents> certificateScope(
+            flashCertificate_, static_cast<int>(globalIdx));
         // lastFlash, the cell's last flash, whose memory this flash may use,
         // can be this object: its memory is copied before it is rewritten.
         bool flashed = false;
@@ -745,6 +749,7 @@ private:
     bool hasHydrocarbon_{true};
     DimMatrix intrinsicPerm_;
     FluidState fluidState_;
+    PTFlashCertificate<Scalar, numComponents> flashCertificate_;
     Evaluation porosity_;
     std::array<Evaluation,numPhases> relativePermeability_;
     std::array<Evaluation,numPhases> mobility_;
