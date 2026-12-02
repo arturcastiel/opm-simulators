@@ -30,6 +30,7 @@
 #include <opm/common/ErrorMacros.hpp>
 #include <opm/common/OpmLog/OpmLog.hpp>
 
+#include <opm/models/ptflash/flashparameters.hh>
 #include <opm/models/utils/parametersystem.hpp>
 
 #include <opm/simulators/linalg/FlowLinearSolverParameters.hpp>
@@ -38,6 +39,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstddef>
 #include <stdexcept>
 
 namespace Opm {
@@ -49,6 +51,7 @@ NonlinearSystemCompositional(Simulator& simulator,
                              CompWellModel<TypeTag>& wellModel,
                              const bool terminalOutput)
     : ParentType(simulator, param, wellModel, terminalOutput)
+    , extrapolateStart_(Parameters::Get<Parameters::ExtrapolateInitialGuess>(false))
 {
     if (Parameters::linearSolverAcceleratorTypeFromCLI() != Parameters::LinearSolverAcceleratorType::CPU
         || Parameters::Get<Parameters::AcceleratorMode>() != "none") {
@@ -80,8 +83,15 @@ prepareStep(const SimulatorTimerInterface& timer)
     if (lastStepFailed) {
         this->wellModel().restoreLastValidState();
         this->simulator_.model().updateFailed();
+        // the step is retried from its start, which is not extrapolated
+        lastStepSize_ = 0.0;
     }
     else {
+        if (extrapolateStart_) {
+            // the start and the length of the step that has just converged
+            startOfLastStep_ = this->simulator_.model().solution(/*timeIdx=*/1);
+            lastStepSize_ = this->simulator_.timeStepSize();
+        }
         this->simulator_.model().advanceTimeLevel();
     }
 
@@ -91,8 +101,72 @@ prepareStep(const SimulatorTimerInterface& timer)
     this->simulator_.problem().resetIterationForNewTimestep();
     this->simulator_.problem().beginTimeStep();
 
+    if (extrapolateStart_ && !lastStepFailed && lastStepSize_ > 0.0) {
+        extrapolateInitialGuess_(timer.currentStepLength());
+    }
+
     report.pre_post_time += perfTimer.stop();
     return report;
+}
+
+/*!
+ * \brief Start the Newton iterations of a time step from the last solution
+ *        extrapolated linearly in time along the last converged step,
+ *
+ * \f[ \mathbf u^{(0)} = \mathbf u^n + \frac{\Delta t}{\Delta t^{n}}
+ *     (\mathbf u^n - \mathbf u^{n-1}), \f]
+ *
+ * for the pressure and the overall mole fractions of every cell. The overall
+ * composition is clamped to [0, 1] and renormalised, and a pressure that would
+ * not stay positive keeps its last value. Only the start of the iterations
+ * changes, so the converged answer is the same within the tolerances of the
+ * Newton and the linear solver.
+ */
+template <class TypeTag>
+void
+NonlinearSystemCompositional<TypeTag>::
+extrapolateInitialGuess_(const Scalar stepSize)
+{
+    constexpr int numComponents = getPropValue<TypeTag, Properties::NumComponents>();
+    constexpr int pressureIdx = Indices::pressure0Idx;
+    constexpr int z0Idx = Indices::z0Idx;
+    auto& solution = this->simulator_.model().solution(/*timeIdx=*/0);
+    if (startOfLastStep_.size() != solution.size()) {
+        return;
+    }
+    const Scalar ratio = stepSize / lastStepSize_;
+#ifdef _OPENMP
+#pragma omp parallel for
+#endif
+    for (std::size_t cellIdx = 0; cellIdx < solution.size(); ++cellIdx) {
+        auto& current = solution[cellIdx];
+        const auto& start = startOfLastStep_[cellIdx];
+        const Scalar pressure
+            = current[pressureIdx] + ratio * (current[pressureIdx] - start[pressureIdx]);
+        if (pressure > 0.0) {
+            current[pressureIdx] = pressure;
+        }
+        std::array<Scalar, numComponents> z{};
+        Scalar sum = 0.0;
+        Scalar last = 1.0;
+        for (int compIdx = 0; compIdx < numComponents - 1; ++compIdx) {
+            const Scalar value
+                = current[z0Idx + compIdx] + ratio * (current[z0Idx + compIdx] - start[z0Idx + compIdx]);
+            last -= value;
+            z[compIdx] = std::clamp(value, Scalar{0.0}, Scalar{1.0});
+            sum += z[compIdx];
+        }
+        z[numComponents - 1] = std::clamp(last, Scalar{0.0}, Scalar{1.0});
+        sum += z[numComponents - 1];
+        if (!(sum > 0.0)) {
+            continue;
+        }
+        for (int compIdx = 0; compIdx < numComponents - 1; ++compIdx) {
+            current[z0Idx + compIdx] = z[compIdx] / sum;
+        }
+    }
+    // the cached quantities of the time level belong to the last solution
+    this->simulator_.model().invalidateAndUpdateIntensiveQuantities(/*timeIdx=*/0);
 }
 
 template <class TypeTag>

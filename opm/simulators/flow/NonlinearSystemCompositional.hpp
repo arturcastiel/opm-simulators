@@ -57,6 +57,7 @@ public:
 
     using VectorBlockType = Dune::FieldVector<Scalar, numEq>;
     using BVector = Opm::BlockVector<VectorBlockType>;
+    using SolutionVector = GetPropType<TypeTag, Properties::SolutionVector>;
 
     NonlinearSystemCompositional(Simulator& simulator,
                                  const ModelParameters& param,
@@ -114,7 +115,16 @@ public:
 private:
     std::vector<Scalar> reservoirResidualMetrics() const;
 
+    // The start of a time step extrapolated in time, see prepareStep().
+    void extrapolateInitialGuess_(Scalar stepSize);
+
     double linear_solve_setup_time_ = 0.0;
+
+    // ExtrapolateInitialGuess: the solution at the start of the last converged
+    // time step and that step's length, while they are valid
+    bool extrapolateStart_ = false;
+    SolutionVector startOfLastStep_;
+    Scalar lastStepSize_ = 0.0;
 };
 
 } // namespace Opm

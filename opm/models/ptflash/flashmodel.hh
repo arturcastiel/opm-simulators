@@ -254,6 +254,10 @@ public:
         Parameters::Register<Parameters::FlashPhaseMemory>
             ("Skip the stability test of a single-phase cell whose last test was decisive "
              "and whose state has hardly changed since");
+        Parameters::Register<Parameters::ExtrapolateInitialGuess>
+            ("Start the Newton iterations of a time step from the last solution extrapolated "
+             "linearly in time along the last converged step (pressure and overall "
+             "composition) instead of the last solution");
 
         Parameters::SetDefault<Parameters::FlashTolerance<Scalar>>(1.e-8);
         Parameters::SetDefault<Parameters::EnableIntensiveQuantityCache>(true);

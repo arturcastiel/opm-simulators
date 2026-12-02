@@ -51,6 +51,10 @@ struct FlashReuseDerivatives { static constexpr bool value = false; };
 //! and whose state has hardly changed since
 struct FlashPhaseMemory { static constexpr bool value = false; };
 
+//! Start the Newton iterations of a time step from the last solution extrapolated
+//! in time along the last converged step (pressure and overall composition)
+struct ExtrapolateInitialGuess { static constexpr bool value = false; };
+
 } // namespace Opm::Parameters
 
 #endif
