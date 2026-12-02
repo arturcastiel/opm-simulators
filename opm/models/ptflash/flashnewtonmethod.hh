@@ -33,6 +33,8 @@
 #include <opm/models/common/multiphasebaseproperties.hh>
 #include <opm/models/nonlinear/newtonmethod.hh>
 #include <opm/models/ptflash/flashcompositionstep.hh>
+#include <opm/models/ptflash/grav9trace.hh>
+#include <cstdio>
 
 #include <algorithm>
 #include <array>
@@ -83,7 +85,7 @@ protected:
     /*!
      * \copydoc FvBaseNewtonMethod::updatePrimaryVariables_
      */
-    void updatePrimaryVariables_(unsigned /* globalDofIdx */,
+    void updatePrimaryVariables_(unsigned globalDofIdx,
                                  PrimaryVariables& nextValue,
                                  const PrimaryVariables& currentValue,
                                  const EqVector& update,
@@ -141,6 +143,13 @@ protected:
         }
         if constexpr (waterEnabled) {
             nextValue[Indices::water0Idx] = sw;
+        }
+        if (grav9::traceOn() && grav9::cellSelected(globalDofIdx)) {
+            std::printf("G9 UPD cell=%u", globalDofIdx);
+            for (unsigned i = 0; i < PrimaryVariables::dimension; ++i) {
+                std::printf(" [%u] %.12g -%.6e -> %.12g", i, priVarsOld[i], update[i], nextValue[i]);
+            }
+            std::printf("\n");
         }
     }
 };  // class FlashNewtonMethod

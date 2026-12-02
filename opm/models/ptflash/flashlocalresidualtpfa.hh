@@ -32,6 +32,8 @@
 
 #include <opm/models/blackoil/blackoilproperties.hh>
 #include <opm/models/ptflash/flashlocalresidual.hh>
+#include <opm/models/ptflash/grav9trace.hh>
+#include <cstdio>
 
 #include <opm/input/eclipse/EclipseState/Grid/FaceDir.hpp>
 #include <opm/input/eclipse/Schedule/BCState.hpp>
@@ -177,6 +179,19 @@ public:
             const bool upIsIn = static_cast<unsigned>(upIdx) == interiorIdx;
             const IntensiveQuantities& up = upIsIn ? intQuantsIn : intQuantsEx;
             const auto& fs = up.fluidState();
+            if (grav9::traceOn() && grav9::cellSelected(globalIndexIn)) {
+                std::printf("G9 FACE %u-%u ph=%u up=%s dP=%.8e rhoIn=%.8g rhoEx=%.8g sIn=%.6g sEx=%.6g mobUp=%.6g dZg=%.6g "
+                            "q=%.8e\n",
+                            globalIndexIn, globalIndexEx, phaseIdx, upIsIn ? "in" : "ex",
+                            Toolbox::value(pressureDifference),
+                            Toolbox::value(intQuantsIn.fluidState().density(phaseIdx)),
+                            Toolbox::value(intQuantsEx.fluidState().density(phaseIdx)),
+                            Toolbox::value(intQuantsIn.fluidState().saturation(phaseIdx)),
+                            Toolbox::value(intQuantsEx.fluidState().saturation(phaseIdx)),
+                            Toolbox::value(up.mobility(phaseIdx, nbInfo.faceDir)), nbInfo.dZg,
+                            Toolbox::value(pressureDifference) * Toolbox::value(up.mobility(phaseIdx, nbInfo.faceDir))
+                                * Toolbox::value(transMult) * transFactor * nbInfo.faceArea);
+            }
 
             const Evaluation volumeFlux = upIsIn
                 ? pressureDifference * up.mobility(phaseIdx, nbInfo.faceDir) * transMult * transFactor

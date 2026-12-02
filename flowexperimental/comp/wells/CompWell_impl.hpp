@@ -21,6 +21,8 @@
 #include <fmt/ranges.h>
 
 #include <opm/simulators/wells/WellHelpers.hpp>
+#include <opm/models/ptflash/grav9trace.hh>
+#include <cstdio>
 
 #include <opm/common/ErrorMacros.hpp>
 #include <opm/common/Exceptions.hpp>
@@ -324,6 +326,17 @@ updateWellboreContents()
     this->mass_fractions_ = contents.mass_fractions;
     this->water_mass_fraction_ = contents.water_mass_fraction;
     this->fluid_density_ = contents.density;
+    if (grav9::traceOn()) {
+        auto fs = this->primary_variables_.template toFluidState<EvalWell>(eos_region_);
+        flashFluidState_(fs);
+        std::printf("G9 WELLBORE %s bhp=%.10g z=%.8g,%.8g L=%.6g So=%.6g rhoO=%.8g rhoG=%.8g ZL=%.6g ZV=%.6g density=%.8g\n",
+                    this->name().c_str(), getValue(this->primary_variables_.getBhp()),
+                    getValue(fs.moleFraction(0)), getValue(fs.moleFraction(1)),
+                    getValue(fs.L()), getValue(fs.saturation(FluidSystem::oilPhaseIdx)),
+                    getValue(fs.density(FluidSystem::oilPhaseIdx)), getValue(fs.density(FluidSystem::gasPhaseIdx)),
+                    getValue(fs.compressFactor(FluidSystem::oilPhaseIdx)), getValue(fs.compressFactor(FluidSystem::gasPhaseIdx)),
+                    getValue(this->fluid_density_));
+    }
 }
 
 template <typename TypeTag>
@@ -529,6 +542,18 @@ assembleWellEq(const Simulator& simulator,
         auto& con_rates = this->connectionRates_[con_idx];
         for (unsigned comp_idx = 0; comp_idx < PrimaryVariables::numWellConservationEq; ++comp_idx) {
             con_rates[comp_idx] = PrimaryVariables::restrictEval(connection_rates[comp_idx]);
+        }
+        if (grav9::traceOn()) {
+            const unsigned cell = this->well_cells_[con_idx];
+            const auto& iq = simulator.problem().model().cachedIntensiveQuantities(cell, 0);
+            std::printf("G9 CONN %s c=%d cell=%u pcell=%.10g pconn=%.10g diff=%.8g", this->name().c_str(), con_idx, cell,
+                        getValue(iq->fluidState().pressure(FluidSystem::oilPhaseIdx)),
+                        getValue(this->primary_variables_.getBhp()) + this->connection_pressure_diffs_[con_idx],
+                        this->connection_pressure_diffs_[con_idx]);
+            for (unsigned comp_idx = 0; comp_idx < PrimaryVariables::numWellConservationEq; ++comp_idx) {
+                std::printf(" q%u=%.8e", comp_idx, getValue(connection_rates[comp_idx]));
+            }
+            std::printf(" qE=%.8e\n", getValue(energy_rate));
         }
 
         // C holds derivatives of the reservoir equations, which are per unit of
@@ -817,6 +842,10 @@ iterateWellEq(const Simulator& simulator,
         // converged. Before that they come from the initial guess or combine
         // the latest total rate with the previous surface split.
         const bool converged = this->getConvergence();
+        if (grav9::traceOn()) {
+            std::printf("G9 WELLIT %s it=%d converged=%d bhp=%.10g\n", this->name().c_str(), it, converged,
+                        getValue(this->primary_variables_.getBhp()));
+        }
         if (converged
             && !updateWellControl(summary_state, well_state, /*check_rate_limits=*/true,
                                   allow_status_change)) {
@@ -893,9 +922,17 @@ CompWell<TypeTag>::
 updateWellState(const CompWell::BVectorWell& xw,
                 SingleWellState& well_state)
 {
+    const Scalar bhpBefore = getValue(this->primary_variables_.getBhp());
     updatePrimaryVariablesNewton(xw);
     if (well_state.isStopped()) {
         this->primary_variables_.setTotalRate(0.);
+    }
+    if (grav9::traceOn()) {
+        std::printf("G9 WELLUPD %s dx=", this->name().c_str());
+        for (unsigned i = 0; i < PrimaryVariables::numWellEq; ++i) {
+            std::printf(" %.6e", xw[0][i]);
+        }
+        std::printf(" bhp %.10g -> %.10g\n", bhpBefore, getValue(this->primary_variables_.getBhp()));
     }
     updateWellStateFromPrimaryVariables(well_state);
 }
