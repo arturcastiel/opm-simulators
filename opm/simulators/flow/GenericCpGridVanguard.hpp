@@ -66,6 +66,11 @@ private:
     std::filesystem::path partitionFile_{};
 };
 
+/// \brief The cell weights of a file for the partitioner: one positive weight per
+/// active cell of the grid, in the order of the active cells.
+std::vector<float> cellWeightsFromFile(const std::filesystem::path& weightsFile,
+                                       const Dune::CpGrid& grid);
+
 } // namespace Opm::details
 #endif // HAVE_MPI
 
@@ -170,7 +175,8 @@ protected:
                         EclipseState&                            eclState,
                         FlowGenericVanguard::ParallelWellStruct& parallelWells,
                         const int                                numJacobiBlocks,
-                        const bool                               enableEclOutput);
+                        const bool                               enableEclOutput,
+                        const std::string&                       cellWeightsFile = {});
 
     void distributeFieldProps_(EclipseState& eclState);
 
@@ -191,7 +197,8 @@ private:
                         const std::vector<Well>&                              wells,
                         const std::unordered_map<std::string, std::set<int>>& possibleFutureConnections,
                         EclipseState&                                         eclState,
-                        FlowGenericVanguard::ParallelWellStruct&              parallelWells);
+                        FlowGenericVanguard::ParallelWellStruct&              parallelWells,
+                        const std::vector<float>&                             cellWeights);
 
     void distributeGrid(const Dune::EdgeWeightMethod                          edgeWeightsMethod,
                         const bool                                            ownersFirst,
@@ -207,7 +214,8 @@ private:
                         const std::vector<Well>&                              wells,
                         const std::unordered_map<std::string, std::set<int>>& possibleFutureConnections,
                         ParallelEclipseState*                                 eclState,
-                        FlowGenericVanguard::ParallelWellStruct&              parallelWells);
+                        FlowGenericVanguard::ParallelWellStruct&              parallelWells,
+                        const std::vector<float>&                             cellWeights);
 
 protected:
     virtual const std::string& zoltanParams() const = 0;

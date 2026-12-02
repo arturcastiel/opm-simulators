@@ -126,6 +126,40 @@ MPIPartitionFromFile::operator()(const Dune::CpGrid& grid) const
     };
 }
 
+std::vector<float>
+cellWeightsFromFile(const std::filesystem::path& weightsFile, const Dune::CpGrid& grid)
+{
+    if (!std::filesystem::exists(weightsFile)) {
+        OPM_THROW(std::runtime_error,
+                  fmt::format("Partition cell weights file '{}' does not exist.", weightsFile.string()));
+    }
+
+    std::ifstream wfile { weightsFile };
+    auto weights = std::vector<float> {
+        std::istream_iterator<float> { wfile },
+        std::istream_iterator<float> {}
+    };
+
+    const auto nc = static_cast<std::vector<float>::size_type>(grid.size(0));
+    if (weights.size() != nc) {
+        throw std::invalid_argument {
+            fmt::format("Partition cell weights file '{}' with {} values does "
+                        "not match CpGrid instance with {} cells",
+                        weightsFile.generic_string(), weights.size(), nc)
+        };
+    }
+    for (std::size_t c = 0; c < nc; ++c) {
+        if (!(weights[c] > 0)) {
+            throw std::invalid_argument {
+                fmt::format("Partition cell weights file '{}': the weight {} of cell {} is not positive",
+                            weightsFile.generic_string(), weights[c], c)
+            };
+        }
+    }
+
+    return weights;
+}
+
 }
 #endif
 
@@ -165,7 +199,8 @@ doLoadBalance_(const Dune::EdgeWeightMethod             edgeWeightsMethod,
                EclipseState&                            eclState1,
                FlowGenericVanguard::ParallelWellStruct& parallelWells,
                const int                                numJacobiBlocks,
-               const bool                               enableEclOutput)
+               const bool                               enableEclOutput,
+               const std::string&                       cellWeightsFile)
 {
     if (((partitionMethod == Dune::PartitionMethod::zoltan) ||
          (partitionMethod == Dune::PartitionMethod::zoltanGoG)) &&
@@ -229,6 +264,12 @@ doLoadBalance_(const Dune::EdgeWeightMethod             edgeWeightsMethod,
                         !(eclState1.getSimulationConfig().isThermal() ||
                             eclState1.getSimulationConfig().isTemp() ||
                             eclState1.runspec().mech());
+        // The cost of each cell, which the partitioner balances (read on the root).
+        std::vector<float> cellWeights;
+        if (!cellWeightsFile.empty() && (this->grid_->comm().rank() == 0)) {
+            cellWeights = details::cellWeightsFromFile(cellWeightsFile, *this->grid_);
+        }
+
         // Distribute the grid and switch to the distributed view.
         if (mpiSize > 1) {
             this->distributeGrid(edgeWeightsMethod, ownersFirst,
@@ -238,7 +279,7 @@ doLoadBalance_(const Dune::EdgeWeightMethod             edgeWeightsMethod,
                                                                  useTransToFilterOverlap,
                                  faceTrans, wells,
                                  possibleFutureConnections,
-                                 eclState1, parallelWells);
+                                 eclState1, parallelWells, cellWeights);
         }
 
         // Add inactive wells to all ranks with connections (not solved, so OK even without distributed wells)
@@ -383,7 +424,8 @@ distributeGrid(const Dune::EdgeWeightMethod                          edgeWeights
                const std::vector<Well>&                              wells,
                const std::unordered_map<std::string, std::set<int>>& possibleFutureConnections,
                EclipseState&                                         eclState1,
-               FlowGenericVanguard::ParallelWellStruct&              parallelWells)
+               FlowGenericVanguard::ParallelWellStruct&              parallelWells,
+               const std::vector<float>&                             cellWeights)
 {
     if (auto* eclState = dynamic_cast<ParallelEclipseState*>(&eclState1);
         eclState != nullptr)
@@ -394,7 +436,7 @@ distributeGrid(const Dune::EdgeWeightMethod                          edgeWeights
                              imbalanceTol, loadBalancerSet,
                              useTransToFilterOverlap, faceTrans,
                              wells, possibleFutureConnections,
-                             eclState, parallelWells);
+                             eclState, parallelWells, cellWeights);
     }
     else {
         const auto message = std::string {
@@ -427,7 +469,8 @@ distributeGrid(const Dune::EdgeWeightMethod                          edgeWeights
                const std::vector<Well>&                              wells,
                const std::unordered_map<std::string, std::set<int>>& possibleFutureConnections,
                ParallelEclipseState*                                 eclState,
-               FlowGenericVanguard::ParallelWellStruct&              parallelWells)
+               FlowGenericVanguard::ParallelWellStruct&              parallelWells,
+               const std::vector<float>&                             cellWeights)
 {
     OPM_TIMEBLOCK(gridDistribute);
     const auto isIORank = this->grid_->comm().rank() == 0;
@@ -459,7 +502,7 @@ distributeGrid(const Dune::EdgeWeightMethod                          edgeWeights
                                       addCornerCells, overlapLayers,
                                       partitionMethod, imbalanceTol,
                                       enableDistributedWells,
-                                      useTransToFilterOverlap));
+                                      useTransToFilterOverlap, cellWeights));
     }
 }
 

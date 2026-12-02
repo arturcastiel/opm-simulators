@@ -56,6 +56,7 @@ struct EnableDryRun { static constexpr auto value = "auto"; };
 struct EnableEclOutput { static constexpr auto value = true; };
 struct EnableOpmRstFile { static constexpr bool value = false; };
 struct ExternalPartition { static constexpr auto* value = ""; };
+struct PartitionCellWeights { static constexpr auto* value = ""; };
 
 template<class Scalar>
 struct ImbalanceTol { static constexpr Scalar value = 1.1; };

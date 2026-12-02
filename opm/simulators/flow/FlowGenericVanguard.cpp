@@ -523,6 +523,12 @@ void FlowGenericVanguard::registerParameters_()
          "distribution purposes. If empty, the built-in partitioning "
          "method will be employed.");
     Parameters::Hide<Parameters::ExternalPartition>();
+    Parameters::Register<Parameters::PartitionCellWeights>
+        ("Name of file with one positive weight per active cell (the cost "
+         "of the cell, in the order of the active cells), which the "
+         "partitioner balances instead of the number of cells. Supported by "
+         "the partition methods 'zoltanwell' and 'metis'. If empty, every "
+         "cell counts one.");
 
     Parameters::Hide<Parameters::ZoltanImbalanceTol<Scalar>>();
     Parameters::Hide<Parameters::ZoltanParams>();

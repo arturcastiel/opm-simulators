@@ -31,6 +31,7 @@
 
 #include <opm/models/common/multiphasebaseproperties.hh>
 #include <opm/models/blackoil/blackoilproperties.hh>
+#include <opm/models/utils/parametersystem.hpp>
 #include <opm/simulators/flow/FemCpGridCompat.hpp>
 #include <opm/simulators/flow/FlowBaseVanguard.hpp>
 #include <opm/simulators/flow/GenericCpGridVanguard.hpp>
@@ -250,7 +251,8 @@ public:
                              this->imbalanceTol(),
                              this->gridView(), this->schedule(),
                              this->eclState(), this->parallelWells_,
-                             this->numJacobiBlocks(), this->enableEclOutput());
+                             this->numJacobiBlocks(), this->enableEclOutput(),
+                             Parameters::Get<Parameters::PartitionCellWeights>());
 #endif
 
         this->updateGridView_();
