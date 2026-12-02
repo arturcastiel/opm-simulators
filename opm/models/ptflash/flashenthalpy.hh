@@ -45,7 +45,9 @@
 #include <opm/material/components/H2O.hpp>
 #include <opm/material/components/N2.hpp>
 #include <opm/material/components/SimpleCO2.hpp>
+#include <opm/material/common/MathToolbox.hpp>
 #include <opm/material/constraintsolvers/MixtureEnthalpy.hpp>
+#include <opm/material/constraintsolvers/PTFlashMethod.hpp>
 
 #include <opm/common/OpmLog/OpmLog.hpp>
 
@@ -101,7 +103,118 @@ public:
              / fluidState.averageMolarMass(phaseIdx);
     }
 
+    //! The split at the temperature of an isenthalpic flash, see splitAtTemperature().
+    template <class Eval>
+    struct Split
+    {
+        //! molar enthalpies of the oil and gas phases [J/mol], shifted by mismatch
+        std::array<Eval, 2> molarEnthalpy{};
+        //! h - H(T) before the shift [J/mol]
+        Scalar mismatch = 0.0;
+        //! C_p,min = dH/dT along the equilibrium at fixed (p, z) [J/(mol K)]
+        Scalar heatCapacity = 0.0;
+        //! whether the Schur step ran (linearised, C_p,min finite and positive)
+        bool substituted = false;
+    };
+
+    /*!
+     * \brief The split at the temperature T that an isenthalpic flash found for
+     *        the enthalpy h, with derivatives in the caller's variables
+     *        (p, z, h): steps 2-5 of the enthalpy primary variable.
+     *
+     * \param fluidState the caller's state at its pressure and overall
+     *        composition, with the K and L of the split of the isenthalpic
+     *        flash as the start; slot e of its value type is the variable h,
+     *        which does not enter a P-T flash.
+     *
+     * 2. The thermal P-T flash at T with the temperature seeded in slot e:
+     *    the split with its derivatives at fixed T, and dX/dT in slot e.
+     * 3. The molar enthalpy H of the split; its slot-e derivative is C_p,min.
+     * 4. One Schur step on the enthalpy row, the implicit function theorem:
+     *    dT/dh = 1/C_p,min, dT/dv = -dH/dv|_T / C_p,min (v = p, z), and every
+     *    output X (L, x, y, the phase enthalpies, T) takes dX/dv + dX/dT dT/dv
+     *    in place of dX/dv, and dX/dT dT/dh in slot e.
+     * 5. The phase enthalpies are shifted by h - H(T), so that the split
+     *    stores exactly the enthalpy h.
+     *
+     * Where C_p,min is not finite and positive (one degree of freedom) the
+     * Schur step is skipped and Split::substituted is false: the caller decides.
+     */
+    template <class PtFlash, class FluidState, class Eval>
+    static Split<Eval> splitAtTemperature(FluidState& fluidState,
+                                          const Eval& h,
+                                          const unsigned e,
+                                          const Scalar temperature,
+                                          const PTFlashMethod method,
+                                          const Scalar tolerance,
+                                          const unsigned eosRegionIdx,
+                                          const int verbosity)
+    {
+        using Toolbox = MathToolbox<Eval>;
+        const bool linearised = h.derivative(e) != 0.0;
+        fluidState.setTemperature(linearised ? Toolbox::createVariable(temperature, e)
+                                             : Toolbox::createConstant(temperature));
+        PtFlash::solve(fluidState, method, tolerance, eosRegionIdx, verbosity);
+
+        Split<Eval> split;
+        for (unsigned i = 0; i < 2; ++i) {
+            split.molarEnthalpy[i] = Enthalpy::departurePhaseEnthalpy(fluidState, phase_(i), cpTable(),
+                                                                      eosRegionIdx);
+        }
+        const Eval L = fluidState.L();
+        const Eval mixture = L * split.molarEnthalpy[0] + (1.0 - L) * split.molarEnthalpy[1];
+        split.mismatch = getValue(h) - getValue(mixture);
+        split.heatCapacity = mixture.derivative(e);
+
+        if (linearised && std::isfinite(split.heatCapacity) && split.heatCapacity > 0) {
+            std::array<Scalar, Eval::numVars> dT{};
+            for (int k = 0; k < Eval::numVars; ++k) {
+                dT[k] = (h.derivative(k) - (static_cast<unsigned>(k) == e ? 0.0 : mixture.derivative(k)))
+                      / split.heatCapacity;
+            }
+            Eval newL = fluidState.L();
+            substitute_(newL, dT, e);
+            fluidState.setLvalue(newL);
+            for (unsigned i = 0; i < 2; ++i) {
+                std::array<Eval, numComponents> w;
+                for (int compIdx = 0; compIdx < numComponents; ++compIdx) {
+                    w[compIdx] = fluidState.moleFraction(phase_(i), compIdx);
+                    substitute_(w[compIdx], dT, e);
+                }
+                fluidState.setMoleFractions(phase_(i), w);
+                substitute_(split.molarEnthalpy[i], dT, e);
+            }
+            Eval newT = Toolbox::createConstant(temperature);
+            for (int k = 0; k < Eval::numVars; ++k) {
+                newT.setDerivative(k, dT[k]);
+            }
+            fluidState.setTemperature(newT);
+            split.substituted = true;
+        }
+
+        split.molarEnthalpy[0] += split.mismatch;
+        split.molarEnthalpy[1] += split.mismatch;
+        return split;
+    }
+
 private:
+    static constexpr unsigned phase_(unsigned i)
+    { return i == 0 ? FluidSystem::oilPhaseIdx : FluidSystem::gasPhaseIdx; }
+
+    // X(v, T(v)): the total derivatives from those at fixed T, with dX/dT in
+    // slot e on input and dX/dh there on output.
+    template <class Eval, class Array>
+    static void substitute_(Eval& x, const Array& dT, const unsigned e)
+    {
+        const Scalar dxdT = x.derivative(e);
+        for (int k = 0; k < Eval::numVars; ++k) {
+            if (static_cast<unsigned>(k) != e) {
+                x.setDerivative(k, x.derivative(k) + dxdT * dT[k]);
+            }
+        }
+        x.setDerivative(e, dxdT * dT[e]);
+    }
+
     static std::string upper_(std::string_view s)
     {
         std::string out(s);

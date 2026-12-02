@@ -674,21 +674,6 @@ private:
         return cfg;
     }
 
-    // X(p, z, T(p, z, h)): the total derivatives from those at fixed T, with
-    // dX/dT in the energy slot on input and dX/dh there on output.
-    template <class Array>
-    static void substituteTemperature_(Evaluation& x, const Array& dT)
-    {
-        constexpr unsigned e = Indices::temperatureIdx;
-        const Scalar dxdT = x.derivative(e);
-        for (int k = 0; k < Evaluation::numVars; ++k) {
-            if (static_cast<unsigned>(k) != e) {
-                x.setDerivative(k, x.derivative(k) + dxdT * dT[k]);
-            }
-        }
-        x.setDerivative(e, dxdT * dT[e]);
-    }
-
     /*!
      * \brief The flash of the enthalpy primary variable (therm7, step 3).
      *
@@ -715,7 +700,6 @@ private:
                            unsigned eosRegionIdx, const FlashSettings& settings)
     {
         constexpr unsigned e = Indices::temperatureIdx;
-        using Enthalpy = typename FlashEnthalpy<Scalar, FluidSystem>::Enthalpy;
         using Clock = std::chrono::steady_clock;
         auto& stats = FlashEnergyStats::local();
         const Evaluation h = priVars.makeEvaluation(e, timeIdx);
@@ -744,10 +728,7 @@ private:
         const Scalar splitL = getValue(state.L());
         const bool twoPhase = splitL > 0 && splitL < 1;
 
-        // 2. the split at T*, derivatives at fixed T, dX/dT in slot e
-        const bool linearised = h.derivative(e) != 0.0;
-        fluidState_.setTemperature(linearised ? Toolbox::createVariable(temperature, e)
-                                              : Toolbox::createConstant(temperature));
+        // 2.-5. the split at T* with derivatives in (p, z, h)
         for (unsigned compIdx = 0; compIdx < numComponents; ++compIdx) {
             fluidState_.setKvalue(compIdx, twoPhase
                 ? getValue(state.moleFraction(FluidSystem::gasPhaseIdx, compIdx))
@@ -756,10 +737,13 @@ private:
         }
         fluidState_.setLvalue(splitL);
         const auto t1 = Clock::now();
-        FlashSolver::solve(fluidState_, settings.method, settings.tolerance, eosRegionIdx,
-                           settings.verbosity);
+        const auto split = FlashEnthalpy<Scalar, FluidSystem>::template splitAtTemperature<FlashSolver>(
+            fluidState_, h, e, temperature, settings.method, settings.tolerance, eosRegionIdx,
+            settings.verbosity);
         ++stats.derivativeFlashes;
         stats.derivativeSeconds += std::chrono::duration<double>(Clock::now() - t1).count();
+        stats.maxAbsDeltaH = std::max(stats.maxAbsDeltaH, std::abs(split.mismatch));
+
         const Scalar flashedL = getValue(fluidState_.L());
         if ((flashedL > 0 && flashedL < 1) != twoPhase) {
             ++stats.splitMismatch;
@@ -767,64 +751,21 @@ private:
                                                "flash ({} K) found L = {}, the isenthalpic flash {}",
                                                temperature, flashedL, splitL));
         }
-
-        // 3. the enthalpy of the split
-        auto& molar = *phaseMolarEnthalpy_;
-        for (unsigned i = 0; i < 2; ++i) {
-            molar[i] = Enthalpy::departurePhaseEnthalpy(fluidState_, hydrocarbonPhase_(i),
-                                                        FlashEnthalpy<Scalar, FluidSystem>::cpTable(),
-                                                        eosRegionIdx);
-        }
-        const Evaluation L = fluidState_.L();
-        const Evaluation mixture = L * molar[0] + (1.0 - L) * molar[1];
-        const Scalar mismatch = getValue(h) - getValue(mixture);
-        stats.maxAbsDeltaH = std::max(stats.maxAbsDeltaH, std::abs(mismatch));
         // The single-phase enthalpy of PHFlash is on the stable cubic root, the
         // one here on the root of the phase label: they differ by a latent heat
         // where the label is wrong (therm7, step 0).
-        if (std::abs(mismatch) > std::max(Scalar{1.0}, 1e-6 * std::abs(getValue(h)))) {
-            throw NumericalProblem(fmt::format("The enthalpy of the split at {} K is {} J/mol, the "
-                                               "primary variable {} J/mol", temperature,
-                                               getValue(mixture), getValue(h)));
+        if (std::abs(split.mismatch) > std::max(Scalar{1.0}, 1e-6 * std::abs(getValue(h)))) {
+            throw NumericalProblem(fmt::format("The enthalpy of the split at {} K differs from the "
+                                               "primary variable {} J/mol by {} J/mol", temperature,
+                                               getValue(h), split.mismatch));
         }
-
-        // 4. the Schur step
-        if (linearised) {
-            const Scalar heatCapacity = mixture.derivative(e);
-            if (!(std::isfinite(heatCapacity) && heatCapacity > 0)) {
-                ++stats.singular;
-                throw NumericalProblem(fmt::format("dH/dT = {} J/(mol K) at {} K: no temperature "
-                                                   "derivatives of the enthalpy primary variable",
-                                                   heatCapacity, temperature));
-            }
-            std::array<Scalar, Evaluation::numVars> dT{};
-            for (int k = 0; k < Evaluation::numVars; ++k) {
-                dT[k] = (h.derivative(k) - (static_cast<unsigned>(k) == e ? 0.0 : mixture.derivative(k)))
-                      / heatCapacity;
-            }
-            Evaluation newL = fluidState_.L();
-            substituteTemperature_(newL, dT);
-            fluidState_.setLvalue(newL);
-            for (unsigned i = 0; i < 2; ++i) {
-                const unsigned phaseIdx = hydrocarbonPhase_(i);
-                std::array<Evaluation, numComponents> w;
-                for (unsigned compIdx = 0; compIdx < numComponents; ++compIdx) {
-                    w[compIdx] = fluidState_.moleFraction(phaseIdx, compIdx);
-                    substituteTemperature_(w[compIdx], dT);
-                }
-                fluidState_.setMoleFractions(phaseIdx, w);
-                substituteTemperature_(molar[i], dT);
-            }
-            Evaluation newT = Toolbox::createConstant(temperature);
-            for (int k = 0; k < Evaluation::numVars; ++k) {
-                newT.setDerivative(k, dT[k]);
-            }
-            fluidState_.setTemperature(newT);
+        if (h.derivative(e) != 0.0 && !split.substituted) {
+            ++stats.singular;
+            throw NumericalProblem(fmt::format("dH/dT = {} J/(mol K) at {} K: no temperature "
+                                               "derivatives of the enthalpy primary variable",
+                                               split.heatCapacity, temperature));
         }
-
-        // 5. the stored energy equals the primary variable
-        molar[0] += mismatch;
-        molar[1] += mismatch;
+        *phaseMolarEnthalpy_ = split.molarEnthalpy;
     }
 
     // The P-H shadow of the temperature primary (therm7, step 2): the
