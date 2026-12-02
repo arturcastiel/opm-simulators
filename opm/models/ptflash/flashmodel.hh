@@ -257,6 +257,12 @@ public:
         Parameters::Register<Parameters::FlashWarmStabilityTrials>
             ("Start the stability trials of a single-phase cell at the stationary points "
              "they reached in the cell's last test");
+        Parameters::Register<Parameters::FlashSingleSidedStability>
+            ("With warm stability trials, grow only the trial that reached a stationary point "
+             "in the cell's last test when the other collapsed (approximate)");
+        Parameters::Register<Parameters::FlashLambdaSkip>
+            ("With the phase memory, skip only cells whose last test had both trials collapse, "
+             "while the relative moves stay below a tenth of the critical distance (approximate)");
 
         Parameters::SetDefault<Parameters::FlashTolerance<Scalar>>(1.e-8);
         Parameters::SetDefault<Parameters::EnableIntensiveQuantityCache>(true);

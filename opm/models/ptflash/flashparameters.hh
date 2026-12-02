@@ -55,6 +55,15 @@ struct FlashPhaseMemory { static constexpr bool value = false; };
 //! they reached in the cell's last test
 struct FlashWarmStabilityTrials { static constexpr bool value = false; };
 
+//! With warm stability trials, grow only the trial that reached a stationary
+//! point in the cell's last test when the other collapsed (approximate)
+struct FlashSingleSidedStability { static constexpr bool value = false; };
+
+//! With the phase memory, skip only cells whose last test had both trials
+//! collapse, while the relative moves stay below a tenth of the critical
+//! distance (approximate)
+struct FlashLambdaSkip { static constexpr bool value = false; };
+
 } // namespace Opm::Parameters
 
 #endif

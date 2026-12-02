@@ -73,6 +73,8 @@ struct FlashSolverMemory
         bool reuse = false;
         bool phase_memory = false;
         bool warm_trials = false;
+        bool single_sided = false;
+        bool lambda_skip = false;
     };
 };
 
@@ -184,6 +186,9 @@ public:
             settings.memory.phase_memory = Parameters::Get<Parameters::FlashPhaseMemory>(false);
             settings.memory.warm_trials
                 = Parameters::Get<Parameters::FlashWarmStabilityTrials>(false);
+            settings.memory.single_sided
+                = Parameters::Get<Parameters::FlashSingleSidedStability>(false);
+            settings.memory.lambda_skip = Parameters::Get<Parameters::FlashLambdaSkip>(false);
             return settings;
         }
     };
