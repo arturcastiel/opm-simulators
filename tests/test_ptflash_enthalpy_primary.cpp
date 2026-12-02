@@ -129,6 +129,17 @@ std::array<Scalar, 2> flashPH(Scalar p, const std::array<Scalar, numComponents>&
     return {Opm::getValue(fs.temperature(0)), Opm::getValue(fs.L())};
 }
 
+// PHFlash's own implicit-function-theorem sensitivities at (p, h, z) (opm-common fs7-ph7 d0c928e30).
+PH::Sensitivities sensitivitiesPH(Scalar p, const std::array<Scalar, numComponents>& z, Scalar h, Scalar Tstart)
+{
+    PhState fs;
+    setFeed(fs, p, z, Tstart);
+    BOOST_REQUIRE(PH::solve(fs, h, phConfig(), method, flashTolerance, 0));
+    const auto sens = PH::sensitivities(fs, phConfig(), 0);
+    BOOST_REQUIRE(sens.has_value());
+    return *sens;
+}
+
 // The state of the simulator's cell at (p, z, h) after splitAtTemperature().
 struct Result
 {
@@ -183,6 +194,14 @@ void checkState(Scalar p, const std::array<Scalar, numComponents>& z, Scalar T0)
     BOOST_CHECK_CLOSE(r.T.derivative(enthalpySlot), dTdh, 1e-3);
     if (Opm::getValue(r.L) > 0 && Opm::getValue(r.L) < 1) {
         BOOST_CHECK_SMALL(r.L.derivative(enthalpySlot) - dLdh, 1e-5 * std::abs(dLdh) + 1e-12);
+    }
+
+    // the Schur step against PHFlash's own sensitivities (the bordered Jacobian)
+    const auto sens = sensitivitiesPH(p, z, h, T0);
+    BOOST_CHECK_CLOSE(r.T.derivative(enthalpySlot), sens.dTdh, 1e-3);
+    BOOST_CHECK_SMALL(r.T.derivative(pressureSlot) - sens.dTdp, 1e-5 * std::abs(sens.dTdp) + 1e-12);
+    if (Opm::getValue(r.L) > 0 && Opm::getValue(r.L) < 1) {
+        BOOST_CHECK_SMALL(r.L.derivative(enthalpySlot) - sens.dLdh, 1e-5 * std::abs(sens.dLdh) + 1e-12);
     }
 
     const Scalar dp = 1e-6 * p;
