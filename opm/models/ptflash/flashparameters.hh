@@ -51,6 +51,20 @@ struct FlashReuseDerivatives { static constexpr bool value = false; };
 //! and whose state has hardly changed since
 struct FlashPhaseMemory { static constexpr bool value = false; };
 
+//! With the energy equation: the energy primary variable, "temperature" [K]
+//! or "enthalpy" (the molar enthalpy of the hydrocarbon mixture [J/mol], whose
+//! temperature an isenthalpic flash finds)
+struct EnergyPrimaryVariable { static constexpr auto value = "temperature"; };
+
+//! With the temperature primary: also run the isenthalpic flash of every cell
+//! on the enthalpy of its flashed state, for its cost and agreement only; the
+//! simulation does not use the result
+struct FlashPHShadow { static constexpr bool value = false; };
+
+//! Temperature tolerance [K] of the isenthalpic flash
+template <class Scalar>
+struct FlashPHTemperatureTolerance { static constexpr Scalar value = 1e-8; };
+
 } // namespace Opm::Parameters
 
 #endif

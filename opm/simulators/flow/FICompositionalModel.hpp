@@ -26,6 +26,7 @@
 #ifndef OPM_FI_COMPOSITIONAL_MODEL_HPP
 #define OPM_FI_COMPOSITIONAL_MODEL_HPP
 
+#include <opm/models/ptflash/flashenthalpy.hh>
 #include <opm/models/ptflash/flashmodel.hh>
 #include <opm/models/utils/alignedallocator.hh>
 #include <opm/models/utils/propertysystem.hh>
@@ -62,6 +63,10 @@ public:
      */
     void advanceTimeLevel()
     {
+        // the cumulative counts of the isenthalpic flashes, if any ran
+        if constexpr (getPropValue<TypeTag, Properties::EnableEnergy>()) {
+            FlashEnergyStats::report();
+        }
         ParentType::advanceTimeLevel();
         // the kept quantities belong to the solution of an earlier time step
         keptQuantitiesValid_ = false;

@@ -254,6 +254,18 @@ public:
         Parameters::Register<Parameters::FlashPhaseMemory>
             ("Skip the stability test of a single-phase cell whose last test was decisive "
              "and whose state has hardly changed since");
+        if constexpr (enableEnergy) {
+            Parameters::Register<Parameters::EnergyPrimaryVariable>
+                ("The energy primary variable: 'temperature', or 'enthalpy' (the molar "
+                 "enthalpy of the hydrocarbon mixture, whose temperature an isenthalpic flash "
+                 "finds)");
+            Parameters::Register<Parameters::FlashPHShadow>
+                ("With the temperature primary, also run the isenthalpic flash of every cell "
+                 "on the enthalpy of its flashed state and report its cost and agreement; the "
+                 "simulation does not use it");
+            Parameters::Register<Parameters::FlashPHTemperatureTolerance<Scalar>>
+                ("Temperature tolerance [K] of the isenthalpic flash");
+        }
 
         Parameters::SetDefault<Parameters::FlashTolerance<Scalar>>(1.e-8);
         Parameters::SetDefault<Parameters::EnableIntensiveQuantityCache>(true);

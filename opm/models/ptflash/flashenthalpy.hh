@@ -47,11 +47,21 @@
 #include <opm/material/components/SimpleCO2.hpp>
 #include <opm/material/constraintsolvers/MixtureEnthalpy.hpp>
 
+#include <opm/common/OpmLog/OpmLog.hpp>
+
+#include <fmt/format.h>
+
 #include <algorithm>
+#include <array>
 #include <cctype>
+#include <cmath>
 #include <stdexcept>
 #include <string>
 #include <string_view>
+
+#ifdef _OPENMP
+#include <omp.h>
+#endif
 
 namespace Opm {
 
@@ -123,6 +133,82 @@ private:
             table[compIdx] = lookup_(upper_(FluidSystem::componentName(compIdx)));
         }
         return table;
+    }
+};
+
+/*!
+ * \brief Counters of the energy variable's flashes, summed per thread and
+ *        reported cumulatively: the isenthalpic flash of the enthalpy primary
+ *        variable, or of the P-H shadow of the temperature primary variable.
+ */
+struct FlashEnergyStats
+{
+    long ptCalls = 0;          //!< P-T flashes of the property update
+    double ptSeconds = 0.0;
+    long phCalls = 0;          //!< isenthalpic flashes
+    long phFailures = 0;       //!< ... that returned false or threw
+    double phSeconds = 0.0;
+    long derivativeFlashes = 0;     //!< P-T flashes at the P-H solution (h primary)
+    double derivativeSeconds = 0.0;
+    long singular = 0;         //!< cells with dH/dT not finite and positive (h primary)
+    long splitMismatch = 0;    //!< P-T at T* found another phase state than the P-H flash
+    double maxAbsDeltaT = 0.0; //!< shadow: max |T(P-H) - T|
+    double maxAbsDeltaH = 0.0; //!< h primary: max |h - H(T*)| before the shift [J/mol]
+
+    static constexpr int maxThreads = 256;
+
+    static FlashEnergyStats& local()
+    {
+#ifdef _OPENMP
+        const int t = std::min(omp_get_thread_num(), maxThreads - 1);
+#else
+        const int t = 0;
+#endif
+        return perThread_()[t];
+    }
+
+    static FlashEnergyStats total()
+    {
+        FlashEnergyStats sum;
+        for (const auto& s : perThread_()) {
+            sum.ptCalls += s.ptCalls;
+            sum.ptSeconds += s.ptSeconds;
+            sum.phCalls += s.phCalls;
+            sum.phFailures += s.phFailures;
+            sum.phSeconds += s.phSeconds;
+            sum.derivativeFlashes += s.derivativeFlashes;
+            sum.derivativeSeconds += s.derivativeSeconds;
+            sum.singular += s.singular;
+            sum.splitMismatch += s.splitMismatch;
+            sum.maxAbsDeltaT = std::max(sum.maxAbsDeltaT, s.maxAbsDeltaT);
+            sum.maxAbsDeltaH = std::max(sum.maxAbsDeltaH, s.maxAbsDeltaH);
+        }
+        return sum;
+    }
+
+    //! One line with the cumulative counts, if any isenthalpic flash ran.
+    static void report()
+    {
+        const auto t = total();
+        if (t.phCalls == 0) {
+            return;
+        }
+        OpmLog::info(fmt::format(
+            "Energy flashes: P-T {} in {:.3f} s ({:.2f} us each); P-H {} in {:.3f} s ({:.2f} us each, "
+            "{:.2f} P-T equivalents), {} failed; P-T at the P-H solution {} in {:.3f} s; "
+            "dH/dT singular {}; phase-state mismatch {}; max |dT| {:.3g} K; max |dH| {:.3g} J/mol",
+            t.ptCalls, t.ptSeconds, t.ptCalls ? 1e6 * t.ptSeconds / t.ptCalls : 0.0,
+            t.phCalls, t.phSeconds, 1e6 * t.phSeconds / t.phCalls,
+            (t.ptCalls && t.ptSeconds > 0) ? (t.phSeconds / t.phCalls) / (t.ptSeconds / t.ptCalls) : 0.0,
+            t.phFailures, t.derivativeFlashes, t.derivativeSeconds, t.singular, t.splitMismatch,
+            t.maxAbsDeltaT, t.maxAbsDeltaH));
+    }
+
+private:
+    static std::array<FlashEnergyStats, maxThreads>& perThread_()
+    {
+        static std::array<FlashEnergyStats, maxThreads> stats{};
+        return stats;
     }
 };
 

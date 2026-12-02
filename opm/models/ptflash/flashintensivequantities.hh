@@ -36,10 +36,16 @@
 #include <opm/input/eclipse/EclipseState/Grid/FaceDir.hpp>
 
 #include <opm/material/Constants.hpp>
+#include <opm/material/common/ConditionalStorage.hpp>
 #include <opm/material/common/MathToolbox.hpp>
 #include <opm/material/common/Valgrind.hpp>
+#include <opm/material/constraintsolvers/MixtureEnthalpy.hpp>
+#include <opm/material/constraintsolvers/PHFlash.hpp>
 #include <opm/material/constraintsolvers/PTFlashMethod.hpp>
+#include <opm/material/densead/Evaluation.hpp>
 #include <opm/material/fluidstates/CompositionalFluidState.hpp>
+
+#include <opm/common/Exceptions.hpp>
 
 #include <opm/models/common/energymodule.hh>
 #include <opm/models/common/diffusionmodule.hh>
@@ -53,8 +59,11 @@
 #include <fmt/format.h>
 
 #include <array>
+#include <chrono>
+#include <cmath>
 #include <iterator>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <type_traits>
 
@@ -171,6 +180,13 @@ public:
         //! What the flash may use of the cell's last flash; all off by default
         //! and where the switches are not registered.
         typename FlashMemoryTraits::MemoryOptions memory{};
+        //! With the energy equation: the energy slot holds the molar enthalpy
+        //! of the hydrocarbon mixture instead of the temperature
+        bool enthalpyPrimary = false;
+        //! With the temperature primary: run the isenthalpic flash on the side
+        bool phShadow = false;
+        //! temperature tolerance of the isenthalpic flash [K]
+        Scalar phTemperatureTolerance = 1e-8;
 
         static FlashSettings fromParameters()
         {
@@ -182,6 +198,18 @@ public:
             settings.memory.reuse = settings.memory.predict
                 && Parameters::Get<Parameters::FlashReuseDerivatives>(false);
             settings.memory.phase_memory = Parameters::Get<Parameters::FlashPhaseMemory>(false);
+            if constexpr (enableEnergy) {
+                const std::string variable = Parameters::Get<Parameters::EnergyPrimaryVariable>();
+                if (variable != "temperature" && variable != "enthalpy") {
+                    throw std::invalid_argument("--energy-primary-variable must be 'temperature' or "
+                                                "'enthalpy', not '" + variable + "'");
+                }
+                settings.enthalpyPrimary = variable == "enthalpy";
+                settings.phShadow = !settings.enthalpyPrimary
+                    && Parameters::Get<Parameters::FlashPHShadow>();
+                settings.phTemperatureTolerance
+                    = Parameters::Get<Parameters::FlashPHTemperatureTolerance<Scalar>>();
+            }
             return settings;
         }
     };
@@ -190,6 +218,24 @@ public:
      * \copydoc IntensiveQuantities::update
      */
     void update(const ElementContext& elemCtx, unsigned dofIdx, unsigned timeIdx)
+    {
+        if constexpr (enableEnergy) {
+            // The energy quantities are those of the cell-by-cell update (the
+            // fluid system has no enthalpy of its own); the element context
+            // adds the flux quantities. Used by the wells' initialisation.
+            ParentType::update(elemCtx, dofIdx, timeIdx);
+            update(elemCtx.problem(), elemCtx.primaryVars(dofIdx, timeIdx),
+                   elemCtx.globalSpaceIndex(dofIdx, timeIdx), timeIdx,
+                   FlashSettings::fromParameters());
+            FluxIntensiveQuantities::update_(elemCtx, dofIdx, timeIdx);
+        }
+        else {
+            updateWithContext_(elemCtx, dofIdx, timeIdx);
+        }
+    }
+
+private:
+    void updateWithContext_(const ElementContext& elemCtx, unsigned dofIdx, unsigned timeIdx)
     {
         ParentType::update(elemCtx, dofIdx, timeIdx);
         EnergyIntensiveQuantities::updateTemperatures_(fluidState_, elemCtx, dofIdx, timeIdx);
@@ -230,6 +276,8 @@ public:
         DiffusionIntensiveQuantities::update_(fluidState_, paramCache, elemCtx, dofIdx, timeIdx);
     }
 
+public:
+
     /*!
      * \brief Update the quantities of a cell from its primary variables, without
      *        an element context.
@@ -250,9 +298,27 @@ public:
 
         this->extrusionFactor_ = problem.extrusionFactor();
         if constexpr (enableEnergy) {
-            // the temperature is a primary variable, with derivatives at the
-            // time level being linearised only
-            fluidState_.setTemperature(priVars.makeEvaluation(Indices::temperatureIdx, timeIdx));
+            // the cell's last answer, where an isenthalpic flash starts
+            auto& start = *energyStart_;
+            start.valid = warmStartFlash;
+            if (warmStartFlash) {
+                start.T = getValue(fluidState_.temperature(0));
+                start.L = getValue(fluidState_.L());
+                for (unsigned compIdx = 0; compIdx < numComponents; ++compIdx) {
+                    start.x[compIdx] = getValue(fluidState_.moleFraction(FluidSystem::oilPhaseIdx, compIdx));
+                    start.y[compIdx] = getValue(fluidState_.moleFraction(FluidSystem::gasPhaseIdx, compIdx));
+                }
+            }
+            if (flashSettings.enthalpyPrimary) {
+                // the isenthalpic flash sets the temperature; it starts here
+                fluidState_.setTemperature(Toolbox::createConstant(
+                    warmStartFlash ? start.T : problem.temperature(globalIdx, timeIdx)));
+            }
+            else {
+                // the temperature is a primary variable, with derivatives at the
+                // time level being linearised only
+                fluidState_.setTemperature(priVars.makeEvaluation(Indices::temperatureIdx, timeIdx));
+            }
         }
         else {
             const Scalar T = problem.temperature(globalIdx, timeIdx);
@@ -289,7 +355,7 @@ public:
         intrinsicPerm_ = problem.intrinsicPermeability(globalIdx);
 
         if constexpr (enableEnergy) {
-            updateEnergyQuantities_(problem, globalIdx, timeIdx);
+            updateEnergyQuantities_(problem, globalIdx, timeIdx, flashSettings);
         }
     }
 
@@ -298,14 +364,26 @@ private:
     // and the thermal conductivity, for the energy equation. Needs the flashed
     // fluid state with its saturations.
     template <class Problem>
-    void updateEnergyQuantities_(const Problem& problem, unsigned globalIdx, unsigned timeIdx)
+    void updateEnergyQuantities_(const Problem& problem, unsigned globalIdx, unsigned timeIdx,
+                                 const FlashSettings& flashSettings)
     {
         const unsigned eosRegionIdx = problem.eosRegionIndex(globalIdx);
-        for (const unsigned phaseIdx : {static_cast<unsigned>(FluidSystem::oilPhaseIdx),
-                                        static_cast<unsigned>(FluidSystem::gasPhaseIdx)}) {
-            fluidState_.setEnthalpy(phaseIdx,
-                                    FlashEnthalpy<Scalar, FluidSystem>::specificPhaseEnthalpy(
-                                        fluidState_, phaseIdx, eosRegionIdx));
+        using Enthalpy = typename FlashEnthalpy<Scalar, FluidSystem>::Enthalpy;
+        auto& molar = *phaseMolarEnthalpy_;
+        if (!flashSettings.enthalpyPrimary) {
+            // with the enthalpy primary, the isenthalpic flash has set them
+            for (unsigned i = 0; i < 2; ++i) {
+                molar[i] = Enthalpy::departurePhaseEnthalpy(fluidState_, hydrocarbonPhase_(i),
+                                                            FlashEnthalpy<Scalar, FluidSystem>::cpTable(),
+                                                            eosRegionIdx);
+            }
+        }
+        for (unsigned i = 0; i < 2; ++i) {
+            const unsigned phaseIdx = hydrocarbonPhase_(i);
+            fluidState_.setEnthalpy(phaseIdx, molar[i] / fluidState_.averageMolarMass(phaseIdx));
+        }
+        if (flashSettings.phShadow && timeIdx == 0) {
+            phShadow_(eosRegionIdx, flashSettings);
         }
         static_assert(!waterEnabled, "The energy equation of the PT-flash model has no water enthalpy yet");
         EnergyIntensiveQuantities::updateWithoutContext_(fluidState_,
@@ -398,9 +476,22 @@ private:
         // lastFlash, the cell's last flash, whose memory this flash may use,
         // can be this object: its memory is copied before it is rewritten.
         bool flashed = false;
+        if constexpr (enableEnergy) {
+            if (flashSettings.enthalpyPrimary) {
+                isenthalpicFlash_(priVars, timeIdx, eosRegionIdx, flashSettings);
+                flashed = true;
+            }
+        }
+        // the P-T flash is timed only for the P-H shadow
+        std::chrono::steady_clock::time_point ptStart{};
+        if constexpr (enableEnergy) {
+            if (flashSettings.phShadow) {
+                ptStart = std::chrono::steady_clock::now();
+            }
+        }
         if constexpr (FlashMemoryTraits::available) {
             const auto& memoryOptions = flashSettings.memory;
-            if (memoryOptions.predict || memoryOptions.phase_memory) {
+            if (!flashed && (memoryOptions.predict || memoryOptions.phase_memory)) {
                 const std::optional<FlashMemory> lastMemory =
                     lastFlash ? std::optional<FlashMemory>(lastFlash->flashMemory_) : std::nullopt;
                 FlashSolver::solve(fluidState_, lastMemory ? &*lastMemory : nullptr,
@@ -412,6 +503,14 @@ private:
         if (!flashed) {
             FlashSolver::solve(fluidState_, ptFlashMethod, flashTolerance, eosRegionIdx,
                                flashVerbosity);
+        }
+        if constexpr (enableEnergy) {
+            if (flashSettings.phShadow) {
+                auto& stats = FlashEnergyStats::local();
+                ++stats.ptCalls;
+                stats.ptSeconds += std::chrono::duration<double>(
+                    std::chrono::steady_clock::now() - ptStart).count();
+            }
         }
 
         if (flashVerbosity >= 5) {
@@ -519,6 +618,250 @@ private:
         }
     }
 
+    //! The cell's last answer, where an isenthalpic flash starts.
+    struct EnergyStart
+    {
+        bool valid = false;
+        Scalar T = 0.0;
+        Scalar L = -1.0;
+        std::array<Scalar, numComponents> x{};
+        std::array<Scalar, numComponents> y{};
+    };
+
+    static constexpr unsigned hydrocarbonPhase_(unsigned i)
+    { return i == 0 ? FluidSystem::oilPhaseIdx : FluidSystem::gasPhaseIdx; }
+
+    using PhEval = DenseAd::Evaluation<Scalar, 1>;
+    using PhState = CompositionalFluidState<PhEval, FluidSystem>;
+    using PhFlashSolver = PHFlash<Scalar, FluidSystem>;
+
+    // A value-only state at the pressure and overall composition of the cell,
+    // started from the cell's last answer if there is one: its temperature, and
+    // its split (two-phase) or its label (single-phase), as PHFlash wants it.
+    PhState isenthalpicStart_(const Scalar fallbackTemperature) const
+    {
+        const auto& start = *energyStart_;
+        PhState state;
+        for (unsigned phaseIdx = 0; phaseIdx < numPhases; ++phaseIdx) {
+            state.setPressure(phaseIdx, getValue(fluidState_.pressure(phaseIdx)));
+        }
+        std::array<Scalar, numComponents> z{};
+        for (unsigned compIdx = 0; compIdx < numComponents; ++compIdx) {
+            z[compIdx] = getValue(fluidState_.moleFraction(compIdx));
+            state.setMoleFraction(compIdx, z[compIdx]);
+        }
+        state.setTemperature(start.valid ? start.T : fallbackTemperature);
+        const bool twoPhase = start.valid && start.L > 0 && start.L < 1;
+        for (unsigned compIdx = 0; compIdx < numComponents; ++compIdx) {
+            state.setMoleFraction(FluidSystem::oilPhaseIdx, compIdx, twoPhase ? start.x[compIdx] : z[compIdx]);
+            state.setMoleFraction(FluidSystem::gasPhaseIdx, compIdx, twoPhase ? start.y[compIdx] : z[compIdx]);
+            state.setKvalue(compIdx, twoPhase ? start.y[compIdx] / start.x[compIdx]
+                                              : getValue(fluidState_.K(compIdx)));
+        }
+        state.setLvalue(start.valid ? start.L : Scalar{-1});
+        return state;
+    }
+
+    static typename PhFlashSolver::Config isenthalpicConfig_(const FlashSettings& settings)
+    {
+        typename PhFlashSolver::Config cfg;
+        cfg.cpTable = FlashEnthalpy<Scalar, FluidSystem>::cpTable();
+        cfg.model = EnthalpyModel::eos_departure;
+        cfg.tempMin = 250.0;   // the fit range of the cp polynomials shipped with OPM
+        cfg.tempMax = 600.0;
+        cfg.temperatureTolerance = settings.phTemperatureTolerance;
+        cfg.newtonStart = true;
+        return cfg;
+    }
+
+    // X(p, z, T(p, z, h)): the total derivatives from those at fixed T, with
+    // dX/dT in the energy slot on input and dX/dh there on output.
+    template <class Array>
+    static void substituteTemperature_(Evaluation& x, const Array& dT)
+    {
+        constexpr unsigned e = Indices::temperatureIdx;
+        const Scalar dxdT = x.derivative(e);
+        for (int k = 0; k < Evaluation::numVars; ++k) {
+            if (static_cast<unsigned>(k) != e) {
+                x.setDerivative(k, x.derivative(k) + dxdT * dT[k]);
+            }
+        }
+        x.setDerivative(e, dxdT * dT[e]);
+    }
+
+    /*!
+     * \brief The flash of the enthalpy primary variable (therm7, step 3).
+     *
+     * 1. PHFlash on values finds T* with H(p, T*, z) = h, started from the
+     *    cell's last answer.
+     * 2. The thermal P-T flash at T*, with the temperature seeded in the energy
+     *    slot (h does not enter a P-T flash): the split with its derivatives
+     *    at fixed T, and dX/dT in that slot.
+     * 3. The molar enthalpy of the split with the same derivatives; its slot-e
+     *    derivative is C_p,min, the heat capacity along the equilibrium.
+     * 4. One Schur step on the enthalpy row (the implicit function theorem):
+     *    dT/dh = 1/C_p,min, dT/dv = -dH/dv|_T / C_p,min for v = p, z, and every
+     *    output X takes dX/dv + dX/dT dT/dv.
+     * 5. The phase enthalpies are shifted by h - H(T*) (below the flash
+     *    tolerance) so that the stored energy equals the primary variable.
+     *
+     * Throws NumericalProblem (the time step is cut) where the isenthalpic flash
+     * fails, where the P-T flash at T* finds another phase state, where H does
+     * not match h, or where C_p,min is not finite and positive (one degree of
+     * freedom: the limits dT/dh = 0, dL/dh = 1/(h_V - h_L) are not assembled yet).
+     */
+    template <class PrimaryVariables>
+    void isenthalpicFlash_(const PrimaryVariables& priVars, unsigned timeIdx,
+                           unsigned eosRegionIdx, const FlashSettings& settings)
+    {
+        constexpr unsigned e = Indices::temperatureIdx;
+        using Enthalpy = typename FlashEnthalpy<Scalar, FluidSystem>::Enthalpy;
+        using Clock = std::chrono::steady_clock;
+        auto& stats = FlashEnergyStats::local();
+        const Evaluation h = priVars.makeEvaluation(e, timeIdx);
+
+        // 1. the temperature
+        PhState state = isenthalpicStart_(getValue(fluidState_.temperature(0)));
+        const auto t0 = Clock::now();
+        bool solved = false;
+        try {
+            solved = PhFlashSolver::solve(state, getValue(h), isenthalpicConfig_(settings),
+                                          settings.method, settings.tolerance, eosRegionIdx,
+                                          settings.verbosity);
+        }
+        catch (const NumericalProblem&) {
+            solved = false;
+        }
+        ++stats.phCalls;
+        stats.phSeconds += std::chrono::duration<double>(Clock::now() - t0).count();
+        if (!solved) {
+            ++stats.phFailures;
+            throw NumericalProblem(fmt::format("The isenthalpic flash failed at h = {} J/mol, "
+                                               "p = {} Pa", getValue(h),
+                                               getValue(fluidState_.pressure(0))));
+        }
+        const Scalar temperature = getValue(state.temperature(0));
+        const Scalar splitL = getValue(state.L());
+        const bool twoPhase = splitL > 0 && splitL < 1;
+
+        // 2. the split at T*, derivatives at fixed T, dX/dT in slot e
+        const bool linearised = h.derivative(e) != 0.0;
+        fluidState_.setTemperature(linearised ? Toolbox::createVariable(temperature, e)
+                                              : Toolbox::createConstant(temperature));
+        for (unsigned compIdx = 0; compIdx < numComponents; ++compIdx) {
+            fluidState_.setKvalue(compIdx, twoPhase
+                ? getValue(state.moleFraction(FluidSystem::gasPhaseIdx, compIdx))
+                      / getValue(state.moleFraction(FluidSystem::oilPhaseIdx, compIdx))
+                : getValue(fluidState_.wilsonK_(compIdx, eosRegionIdx)));
+        }
+        fluidState_.setLvalue(splitL);
+        const auto t1 = Clock::now();
+        FlashSolver::solve(fluidState_, settings.method, settings.tolerance, eosRegionIdx,
+                           settings.verbosity);
+        ++stats.derivativeFlashes;
+        stats.derivativeSeconds += std::chrono::duration<double>(Clock::now() - t1).count();
+        const Scalar flashedL = getValue(fluidState_.L());
+        if ((flashedL > 0 && flashedL < 1) != twoPhase) {
+            ++stats.splitMismatch;
+            throw NumericalProblem(fmt::format("The P-T flash at the temperature of the isenthalpic "
+                                               "flash ({} K) found L = {}, the isenthalpic flash {}",
+                                               temperature, flashedL, splitL));
+        }
+
+        // 3. the enthalpy of the split
+        auto& molar = *phaseMolarEnthalpy_;
+        for (unsigned i = 0; i < 2; ++i) {
+            molar[i] = Enthalpy::departurePhaseEnthalpy(fluidState_, hydrocarbonPhase_(i),
+                                                        FlashEnthalpy<Scalar, FluidSystem>::cpTable(),
+                                                        eosRegionIdx);
+        }
+        const Evaluation L = fluidState_.L();
+        const Evaluation mixture = L * molar[0] + (1.0 - L) * molar[1];
+        const Scalar mismatch = getValue(h) - getValue(mixture);
+        stats.maxAbsDeltaH = std::max(stats.maxAbsDeltaH, std::abs(mismatch));
+        // The single-phase enthalpy of PHFlash is on the stable cubic root, the
+        // one here on the root of the phase label: they differ by a latent heat
+        // where the label is wrong (therm7, step 0).
+        if (std::abs(mismatch) > std::max(Scalar{1.0}, 1e-6 * std::abs(getValue(h)))) {
+            throw NumericalProblem(fmt::format("The enthalpy of the split at {} K is {} J/mol, the "
+                                               "primary variable {} J/mol", temperature,
+                                               getValue(mixture), getValue(h)));
+        }
+
+        // 4. the Schur step
+        if (linearised) {
+            const Scalar heatCapacity = mixture.derivative(e);
+            if (!(std::isfinite(heatCapacity) && heatCapacity > 0)) {
+                ++stats.singular;
+                throw NumericalProblem(fmt::format("dH/dT = {} J/(mol K) at {} K: no temperature "
+                                                   "derivatives of the enthalpy primary variable",
+                                                   heatCapacity, temperature));
+            }
+            std::array<Scalar, Evaluation::numVars> dT{};
+            for (int k = 0; k < Evaluation::numVars; ++k) {
+                dT[k] = (h.derivative(k) - (static_cast<unsigned>(k) == e ? 0.0 : mixture.derivative(k)))
+                      / heatCapacity;
+            }
+            Evaluation newL = fluidState_.L();
+            substituteTemperature_(newL, dT);
+            fluidState_.setLvalue(newL);
+            for (unsigned i = 0; i < 2; ++i) {
+                const unsigned phaseIdx = hydrocarbonPhase_(i);
+                std::array<Evaluation, numComponents> w;
+                for (unsigned compIdx = 0; compIdx < numComponents; ++compIdx) {
+                    w[compIdx] = fluidState_.moleFraction(phaseIdx, compIdx);
+                    substituteTemperature_(w[compIdx], dT);
+                }
+                fluidState_.setMoleFractions(phaseIdx, w);
+                substituteTemperature_(molar[i], dT);
+            }
+            Evaluation newT = Toolbox::createConstant(temperature);
+            for (int k = 0; k < Evaluation::numVars; ++k) {
+                newT.setDerivative(k, dT[k]);
+            }
+            fluidState_.setTemperature(newT);
+        }
+
+        // 5. the stored energy equals the primary variable
+        molar[0] += mismatch;
+        molar[1] += mismatch;
+    }
+
+    // The P-H shadow of the temperature primary (therm7, step 2): the
+    // isenthalpic flash of the enthalpy of the state just flashed, started
+    // from the cell's last answer as the enthalpy primary would start it. Its
+    // cost and its temperature are recorded; the cell keeps the P-T answer.
+    void phShadow_(unsigned eosRegionIdx, const FlashSettings& settings) const
+    {
+        if (!energyStart_->valid) {
+            return;
+        }
+        using Clock = std::chrono::steady_clock;
+        auto& stats = FlashEnergyStats::local();
+        const auto& molar = *phaseMolarEnthalpy_;
+        const Scalar L = getValue(fluidState_.L());
+        const Scalar hSpec = L * getValue(molar[0]) + (1 - L) * getValue(molar[1]);
+        PhState state = isenthalpicStart_(energyStart_->T);
+        const auto t0 = Clock::now();
+        bool solved = false;
+        try {
+            solved = PhFlashSolver::solve(state, hSpec, isenthalpicConfig_(settings), settings.method,
+                                          settings.tolerance, eosRegionIdx, settings.verbosity);
+        }
+        catch (const NumericalProblem&) {
+            solved = false;
+        }
+        ++stats.phCalls;
+        stats.phSeconds += std::chrono::duration<double>(Clock::now() - t0).count();
+        if (!solved) {
+            ++stats.phFailures;
+            return;
+        }
+        stats.maxAbsDeltaT = std::max(stats.maxAbsDeltaT,
+                                      std::abs(getValue(state.temperature(0))
+                                               - getValue(fluidState_.temperature(0))));
+    }
+
     // porosity, scaled with the pressure by the rock compressibility of the
     // cell's region as in the black-oil model
     template <class PrimaryVariables>
@@ -608,6 +951,10 @@ public:
 private:
     //! What the next flash of this cell may use of this one.
     FlashMemory flashMemory_;
+    //! With the energy equation: where the next isenthalpic flash starts, and
+    //! the molar enthalpies of the hydrocarbon phases [J/mol]
+    ConditionalStorage<enableEnergy, EnergyStart> energyStart_{};
+    ConditionalStorage<enableEnergy, std::array<Evaluation, 2>> phaseMolarEnthalpy_{};
     bool hasHydrocarbon_{true};
     DimMatrix intrinsicPerm_;
     FluidState fluidState_;

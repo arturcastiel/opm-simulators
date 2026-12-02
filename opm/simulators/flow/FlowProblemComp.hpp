@@ -43,7 +43,10 @@
 
 #include <opm/grid/LookUpData.hh>
 
+#include <opm/material/constraintsolvers/MixtureEnthalpy.hpp>
+#include <opm/material/constraintsolvers/PTFlash.hpp>
 #include <opm/material/constraintsolvers/PTFlashMethod.hpp>
+#include <opm/models/ptflash/flashenthalpy.hh>
 #include <opm/material/fluidstates/CompositionalFluidState.hpp>
 
 #include <opm/material/thermal/EclThermalLawManager.hpp>
@@ -416,6 +419,19 @@ public:
         fs.setLvalue(Ltmp);
 
         values.assignNaive(fs);
+
+        if constexpr (getPropValue<TypeTag, Properties::EnableEnergy>()) {
+            // With the enthalpy as the energy primary variable, the molar
+            // enthalpy of the initial state, on the datum and with the model
+            // that the isenthalpic flash inverts.
+            if (std::string(Parameters::Get<Parameters::EnergyPrimaryVariable>()) == "enthalpy") {
+                PTFlash<Scalar, FluidSystem>::flash_solve_scalar(fs, PTFlashMethod::SsiNewton, 1e-12,
+                                                                 eosRegionIdx);
+                values[Indices::temperatureIdx] = MixtureEnthalpy<Scalar, FluidSystem>::mixtureEnthalpy(
+                    fs, FlashEnthalpy<Scalar, FluidSystem>::cpTable(), eosRegionIdx,
+                    EnthalpyModel::eos_departure);
+            }
+        }
     }
 
     void addToSourceDense(RateVector&, unsigned, unsigned) const override
