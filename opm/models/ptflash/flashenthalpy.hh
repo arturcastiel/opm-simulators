@@ -98,6 +98,10 @@ public:
      * roots, millions of J/mol (the PLUME decks, 297.7 K and 66 bar). Where the
      * forward and backward slopes disagree, the one-sided difference on the
      * side where the root stays (the smaller slope) is taken instead.
+     *
+     * Where the fluid system gives dS/dT exactly with its derivatives
+     * (MixtureEnthalpy::exactDeparturePhaseEnthalpy()), that enthalpy is
+     * taken instead of the differences.
      */
     template <class FluidState>
     static typename FluidState::ValueType
@@ -107,6 +111,10 @@ public:
     {
         using Eval = typename FluidState::ValueType;
         using ParamCache = typename FluidSystem::template ParameterCache<Eval>;
+        if (auto exact = Enthalpy::exactDeparturePhaseEnthalpy(fluidState, phaseIdx, cpTable(),
+                                                               eosRegionIdx)) {
+            return *exact;
+        }
         const auto sumLnPhi = [&](const FluidState& state) {
             ParamCache cache(eosRegionIdx);
             return Enthalpy::phaseSumLnPhi(state, cache, phaseIdx);
