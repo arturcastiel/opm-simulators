@@ -39,6 +39,9 @@
 #include <opm/material/common/MathToolbox.hpp>
 
 #include <stdexcept>
+#include <string>
+
+#include <opm/models/ptflash/assemblystructure.hh>
 
 namespace Opm {
 
@@ -175,6 +178,23 @@ public:
                 flux[conti0EqIdx + numComponents] = massFlux;
                 continue;
             }
+#if defined(OPM_ASSEMBLY_STRUCTURE)
+            {
+                const std::string ph = std::string(phaseIdx == 0 ? "flux oil " : "flux gas ")
+                    + (upIsIn ? "up=in " : "up=ex ");
+                OPM_ASSEMBLY_TALLY(ph + "pressure difference", pressureDifference);
+                OPM_ASSEMBLY_TALLY(ph + "upstream mobility", up.mobility(phaseIdx, nbInfo.faceDir));
+                OPM_ASSEMBLY_TALLY(ph + "upstream density", fs.density(phaseIdx));
+                OPM_ASSEMBLY_TALLY(ph + "volume flux", volumeFlux);
+                OPM_ASSEMBLY_TALLY(ph + "mass flux", massFlux);
+                for (unsigned compIdx = 0; compIdx < numComponents; ++compIdx) {
+                    OPM_ASSEMBLY_TALLY(ph + "upstream mass fraction", up.massFraction(phaseIdx, compIdx));
+                    OPM_ASSEMBLY_TALLY(ph + "component flux",
+                                       upIsIn ? massFlux * up.massFraction(phaseIdx, compIdx)
+                                              : massFlux * Toolbox::value(up.massFraction(phaseIdx, compIdx)));
+                }
+            }
+#endif
 
             for (unsigned compIdx = 0; compIdx < numComponents; ++compIdx) {
                 flux[conti0EqIdx + compIdx] += upIsIn

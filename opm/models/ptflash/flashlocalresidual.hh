@@ -32,6 +32,10 @@
 #include <opm/material/common/Valgrind.hpp>
 
 #include <opm/models/common/diffusionmodule.hh>
+#include <opm/models/ptflash/assemblystructure.hh>
+
+#include <string>
+#include <type_traits>
 #include <opm/models/common/energymodule.hh>
 
 namespace Opm {
@@ -102,6 +106,20 @@ public:
                 Toolbox::template decay<LhsEval>(intQuants.porosity());
         }
         else {
+#if defined(OPM_ASSEMBLY_STRUCTURE)
+            if constexpr (std::is_same_v<LhsEval, Evaluation>) {
+                const std::string ph = phaseIdx == 0 ? "storage oil " : "storage gas ";
+                OPM_ASSEMBLY_TALLY(ph + "saturation", fs.saturation(phaseIdx));
+                OPM_ASSEMBLY_TALLY(ph + "density", fs.density(phaseIdx));
+                OPM_ASSEMBLY_TALLY("storage porosity", intQuants.porosity());
+                for (unsigned compIdx = 0; compIdx < numComponents; ++compIdx) {
+                    OPM_ASSEMBLY_TALLY(ph + "mass fraction", intQuants.massFraction(phaseIdx, compIdx));
+                    OPM_ASSEMBLY_TALLY(ph + "term X rho S phi",
+                                       intQuants.massFraction(phaseIdx, compIdx) * fs.density(phaseIdx)
+                                       * fs.saturation(phaseIdx) * intQuants.porosity());
+                }
+            }
+#endif
             // compute storage term of all components within oil/gas phases
             for (unsigned compIdx = 0; compIdx < numComponents; ++compIdx) {
                 const unsigned eqIdx = conti0EqIdx + compIdx;
