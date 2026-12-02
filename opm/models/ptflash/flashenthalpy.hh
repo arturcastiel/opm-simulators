@@ -133,8 +133,16 @@ public:
                 ? (sAbove - s0) / departureTemperatureStep
                 : (s0 - sBelow) / departureTemperatureStep;
         }
-        return Enthalpy::phaseEnthalpy(fluidState, phaseIdx, cpTable())
-             - Constants<Scalar>::R * T * T * dSdT;
+        Eval h = Enthalpy::phaseEnthalpy(fluidState, phaseIdx, cpTable())
+               - Constants<Scalar>::R * T * T * dSdT;
+        // The value from the exact temperature derivative on the same root (AD
+        // in T, as the isenthalpic flash takes it); the differences above give
+        // the derivatives with respect to the state only. Next to a spinodal,
+        // where dS/dT diverges, a one-sided difference is still off by up to
+        // about 14 J/mol (therm7/logs/probe_departure_fix.txt); the value is not.
+        h.setValue(getValue(Enthalpy::phaseEnthalpy(fluidState, phaseIdx, cpTable()))
+                   + Enthalpy::phaseResidualEnthalpy(fluidState, phaseIdx, eosRegionIdx));
+        return h;
     }
 
     //! Specific enthalpy [J/kg] of phase phaseIdx, molarPhaseEnthalpy() over
