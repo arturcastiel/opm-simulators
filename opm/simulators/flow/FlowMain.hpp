@@ -48,7 +48,10 @@
 
 #include <charconv>
 #include <cstddef>
+#include <cstdlib>
+#include <fstream>
 #include <memory>
+#include <string>
 
 namespace Opm::Parameters {
 
@@ -446,6 +449,29 @@ namespace Opm {
                                      simulator_->model().localAccumulatedReports(),
                                      this->output_cout_,
                                      FlowGenericVanguard::comm());
+            }
+
+            // study instrument: every rank writes its own timers to <prefix>.r<rank>.txt
+            if (const char* prefix = std::getenv("OPM_RANK_TIMERS"); prefix != nullptr) {
+                std::ofstream out(std::string(prefix) + ".r"
+                                  + std::to_string(FlowGenericVanguard::comm().rank()) + ".txt");
+                for (const auto* part : {&report.success, &report.failure}) {
+                    const auto& r = *part;
+                    out << (part == &report.success ? "success" : "failure")
+                        << " total " << r.total_time << " solver " << r.solver_time
+                        << " assemble " << r.assemble_time << " assemble_well " << r.assemble_time_well
+                        << " linear_solve " << r.linear_solve_time
+                        << " linear_setup " << r.linear_solve_setup_time
+                        << " linear_apply " << r.linear_solve_apply_time
+                        << " precond_setup " << r.precond_setup_time
+                        << " precond_apply " << r.precond_apply_time
+                        << " update " << r.update_time << " props " << r.props_time
+                        << " convergence " << r.convergence_check_time
+                        << " pre_post " << r.pre_post_time << " output " << r.output_write_time
+                        << " newton " << r.total_newton_iterations
+                        << " linearizations " << r.total_linearizations
+                        << " linear_its " << r.total_linear_iterations << "\n";
+                }
             }
 
             if (! this->output_cout_) {

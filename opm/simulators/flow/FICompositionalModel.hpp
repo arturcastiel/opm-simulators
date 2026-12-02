@@ -30,8 +30,16 @@
 #include <opm/models/utils/alignedallocator.hh>
 #include <opm/models/utils/propertysystem.hh>
 
+#include <dune/grid/common/gridenums.hh>
+
+#include <algorithm>
+#include <chrono>
+#include <cstdint>
+#include <cstdlib>
 #include <exception>
+#include <fstream>
 #include <mutex>
+#include <string>
 #include <vector>
 
 namespace Opm {
@@ -50,7 +58,19 @@ class FICompositionalModel : public FlashModel<TypeTag>
 public:
     explicit FICompositionalModel(Simulator& simulator)
         : ParentType(simulator)
-    {}
+    {
+        // study instrument: per-cell cost of the property update per report step
+        if (const char* prefix = std::getenv("OPM_CELL_COST"); prefix != nullptr) {
+            costPrefix_ = prefix;
+        }
+    }
+
+    ~FICompositionalModel()
+    {
+        if (!costPrefix_.empty()) {
+            writeCellCost_();
+        }
+    }
 
     void invalidateAndUpdateIntensiveQuantities(unsigned timeIdx) const
     {
@@ -165,21 +185,49 @@ private:
         std::mutex exceptionLock;
         std::exception_ptr exceptionPtr = nullptr;
 
+        const bool record = !costPrefix_.empty() && timeIdx == 0;
+        float* cost = nullptr;
+        std::uint16_t* twoPhase = nullptr;
+        std::uint16_t* updates = nullptr;
+        const auto loopStart = std::chrono::steady_clock::now();
+        if (record) {
+            prepareCellCost_(numDof);
+            const std::size_t ep = costEpisode_;
+            cost = cellCost_[ep].data();
+            twoPhase = cellTwoPhase_[ep].data();
+            updates = cellUpdates_[ep].data();
+        }
+
         // dynamic scheduling, since the flash costs more in two-phase cells
 #ifdef _OPENMP
 #pragma omp parallel for schedule(dynamic, 64)
 #endif
         for (unsigned globalIdx = 0; globalIdx < numDof; ++globalIdx) {
             try {
+                const auto t0 = record ? std::chrono::steady_clock::now()
+                                       : std::chrono::steady_clock::time_point{};
                 this->intensiveQuantityCache_[timeIdx][globalIdx]
                     .update(problem, solution[globalIdx], globalIdx, timeIdx, flashSettings,
                             warmStartFlash);
                 this->setIntensiveQuantitiesCacheEntryValidity(globalIdx, timeIdx, true);
+                if (record) {
+                    const auto t1 = std::chrono::steady_clock::now();
+                    cost[globalIdx] += std::chrono::duration<float>(t1 - t0).count();
+                    const auto L = getValue(this->intensiveQuantityCache_[timeIdx][globalIdx]
+                                            .fluidState().L());
+                    twoPhase[globalIdx] += (L > 0 && L < 1) ? 1 : 0;
+                    ++updates[globalIdx];
+                }
             }
             catch (...) {
                 const std::lock_guard lock(exceptionLock);
                 exceptionPtr = std::current_exception();
             }
+        }
+
+        if (record) {
+            loopTime_[costEpisode_] += std::chrono::duration<double>(
+                std::chrono::steady_clock::now() - loopStart).count();
         }
 
         // a failed update can leave a cell without a usable result
@@ -191,6 +239,70 @@ private:
             std::rethrow_exception(exceptionPtr);
         }
     }
+
+    // study instrument: per-cell property-update time [s], two-phase results and
+    // updates, per report step; each rank writes <prefix>.r<rank>.bin at the end
+    void prepareCellCost_(unsigned numDof) const
+    {
+        if (cellCart_.empty()) {
+            const auto& vanguard = this->simulator_.vanguard();
+            cellCart_.resize(numDof);
+            cellInterior_.assign(numDof, 0);
+            for (unsigned i = 0; i < numDof; ++i) {
+                cellCart_[i] = vanguard.cartesianIndex(i);
+            }
+            const auto& gridView = this->simulator_.gridView();
+            for (const auto& elem : elements(gridView)) {
+                const auto idx = this->elementMapper().index(elem);
+                cellInterior_[idx] = elem.partitionType() == Dune::InteriorEntity ? 1 : 0;
+            }
+            costRank_ = gridView.comm().rank();
+        }
+        const int ep = std::max(this->simulator_.episodeIndex(), 0);
+        costEpisode_ = static_cast<std::size_t>(ep);
+        while (cellCost_.size() <= costEpisode_) {
+            cellCost_.emplace_back(numDof, 0.0f);
+            cellTwoPhase_.emplace_back(numDof, 0);
+            cellUpdates_.emplace_back(numDof, 0);
+            loopTime_.push_back(0.0);
+        }
+    }
+
+    void writeCellCost_() const
+    {
+        if (cellCart_.empty()) {
+            return;
+        }
+        std::ofstream out(costPrefix_ + ".r" + std::to_string(costRank_) + ".bin",
+                          std::ios::binary);
+        const std::int32_t header[2] = {static_cast<std::int32_t>(cellCart_.size()),
+                                        static_cast<std::int32_t>(cellCost_.size())};
+        out.write(reinterpret_cast<const char*>(header), sizeof(header));
+        out.write(reinterpret_cast<const char*>(cellCart_.data()),
+                  cellCart_.size() * sizeof(std::int32_t));
+        out.write(reinterpret_cast<const char*>(cellInterior_.data()), cellInterior_.size());
+        out.write(reinterpret_cast<const char*>(loopTime_.data()),
+                  loopTime_.size() * sizeof(double));
+        for (const auto& c : cellCost_) {
+            out.write(reinterpret_cast<const char*>(c.data()), c.size() * sizeof(float));
+        }
+        for (const auto& c : cellTwoPhase_) {
+            out.write(reinterpret_cast<const char*>(c.data()), c.size() * sizeof(std::uint16_t));
+        }
+        for (const auto& c : cellUpdates_) {
+            out.write(reinterpret_cast<const char*>(c.data()), c.size() * sizeof(std::uint16_t));
+        }
+    }
+
+    std::string costPrefix_;
+    mutable std::vector<std::int32_t> cellCart_;
+    mutable std::vector<std::uint8_t> cellInterior_;
+    mutable std::vector<std::vector<float>> cellCost_;
+    mutable std::vector<std::vector<std::uint16_t>> cellTwoPhase_;
+    mutable std::vector<std::vector<std::uint16_t>> cellUpdates_;
+    mutable std::vector<double> loopTime_;
+    mutable std::size_t costEpisode_ = 0;
+    mutable int costRank_ = 0;
 
     // whether the cached quantities of every cell hold a flash result
     mutable bool hasFlashResults_ = false;
