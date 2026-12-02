@@ -356,42 +356,46 @@ public:
             return;
         }
 
-        // do the gravity correction: compute the hydrostatic pressure for the
-        // external at the depth of the internal one
-        const Evaluation& rhoIn = intQuantsIn.fluidState().density(phaseIdx);
-        Scalar rhoEx = Toolbox::value(intQuantsEx.fluidState().density(phaseIdx));
-        Evaluation rhoAvg = (rhoIn + rhoEx)/2;
-
-        if (moduleParams.saturationWeightedDensity) {
-            // weight by the saturations, so that a cell with (almost) none of the
-            // phase does not contribute its density. Fall back to the arithmetic
-            // average if neither cell has the phase. A cell without the phase
-            // gets a constant zero weight: keeping the derivative of the weight
-            // at S = 0 makes Newton cycle where the phase appears and disappears.
-            Evaluation satIn = intQuantsIn.fluidState().saturation(phaseIdx);
-            if (Toolbox::value(satIn) <= 0.0) {
-                satIn = 0.0;
-            }
-            const Scalar satEx =
-                std::max(Scalar{Toolbox::value(intQuantsEx.fluidState().saturation(phaseIdx))},
-                         Scalar{0.0});
-            constexpr Scalar minSatSum = 1e-10;
-            if (Toolbox::value(satIn) + satEx > minSatSum) {
-                rhoAvg = (satIn * rhoIn + satEx * rhoEx) / (satIn + satEx);
-            }
-        }
-
-        if constexpr (enableConvectiveMixing) {
-            ConvectiveMixingModule::modifyAvgDensity(rhoAvg, intQuantsIn, intQuantsEx, phaseIdx, moduleParams.convectiveMixingModuleParam);
-        }
-
         const Evaluation& pressureInterior = intQuantsIn.fluidState().pressure(phaseIdx);
         Evaluation pressureExterior = Toolbox::value(intQuantsEx.fluidState().pressure(phaseIdx));
-        if (enableExtbo) // added stability; particulary useful for solvent migrating in pure water
-                         // where the solvent fraction displays a 0/1 behaviour ...
-            pressureExterior += Toolbox::value(rhoAvg)*(distZg);
-        else
-            pressureExterior += rhoAvg*(distZg);
+        // A face without a depth difference has no gravity term, so the density
+        // average does not enter the pressure difference.
+        if (distZg != 0.0) {
+            // do the gravity correction: compute the hydrostatic pressure for the
+            // external at the depth of the internal one
+            const Evaluation& rhoIn = intQuantsIn.fluidState().density(phaseIdx);
+            Scalar rhoEx = Toolbox::value(intQuantsEx.fluidState().density(phaseIdx));
+            Evaluation rhoAvg = (rhoIn + rhoEx)/2;
+
+            if (moduleParams.saturationWeightedDensity) {
+                // weight by the saturations, so that a cell with (almost) none of the
+                // phase does not contribute its density. Fall back to the arithmetic
+                // average if neither cell has the phase. A cell without the phase
+                // gets a constant zero weight: keeping the derivative of the weight
+                // at S = 0 makes Newton cycle where the phase appears and disappears.
+                Evaluation satIn = intQuantsIn.fluidState().saturation(phaseIdx);
+                if (Toolbox::value(satIn) <= 0.0) {
+                    satIn = 0.0;
+                }
+                const Scalar satEx =
+                    std::max(Scalar{Toolbox::value(intQuantsEx.fluidState().saturation(phaseIdx))},
+                             Scalar{0.0});
+                constexpr Scalar minSatSum = 1e-10;
+                if (Toolbox::value(satIn) + satEx > minSatSum) {
+                    rhoAvg = (satIn * rhoIn + satEx * rhoEx) / (satIn + satEx);
+                }
+            }
+
+            if constexpr (enableConvectiveMixing) {
+                ConvectiveMixingModule::modifyAvgDensity(rhoAvg, intQuantsIn, intQuantsEx, phaseIdx, moduleParams.convectiveMixingModuleParam);
+            }
+
+            if (enableExtbo) // added stability; particulary useful for solvent migrating in pure water
+                             // where the solvent fraction displays a 0/1 behaviour ...
+                pressureExterior += Toolbox::value(rhoAvg)*(distZg);
+            else
+                pressureExterior += rhoAvg*(distZg);
+        }
 
         pressureDifference = pressureExterior - pressureInterior;
 
