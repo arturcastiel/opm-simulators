@@ -54,7 +54,9 @@
 
 #include <fmt/format.h>
 
+#include <algorithm>
 #include <any>
+#include <cmath>
 #include <cstddef>
 #include <functional>
 #include <memory>
@@ -460,7 +462,13 @@ std::unique_ptr<Matrix> blockJacobiAdjacency(const Grid& grid,
             {
                 OPM_TIMEBLOCK(flexibleSolverApply);
                 assert(flexibleSolver_[activeSolverNum_].solver_);
-                flexibleSolver_[activeSolverNum_].solver_->apply(x, *rhs_, result);
+                const double reduction = forcingTerm_();
+                if (reduction > 0.0) {
+                    flexibleSolver_[activeSolverNum_].solver_->apply(x, *rhs_, reduction, result);
+                }
+                else {
+                    flexibleSolver_[activeSolverNum_].solver_->apply(x, *rhs_, result);
+                }
             }
 
             iterations_ = result.iterations;
@@ -700,6 +708,46 @@ std::unique_ptr<Matrix> blockJacobiAdjacency(const Grid& grid,
         }
 
 
+        /// The linear tolerance of this Newton iteration if the solver tree asks for an
+        /// adaptive one ("forcing": "ew"), else a negative number (the tree's "tol").
+        ///
+        /// Eisenstat and Walker's choice 2: eta_k = gamma (|F_k| / |F_k-1|)^alpha, with their
+        /// safeguard eta_k >= gamma eta_k-1^alpha when that exceeds 0.1, at most
+        /// "forcing_max" (also the first iteration of a time step's) and never tighter
+        /// than "tol": loose while the residual F (the right-hand side, Euclidean norm
+        /// over the owned rows) falls slowly, the tree's tolerance near convergence.
+        double forcingTerm_()
+        {
+            const auto& prm = prm_[activeSolverNum_];
+            if (prm.template get<std::string>("forcing", "none") != "ew") {
+                return -1.0;
+            }
+            const double tol = prm.template get<double>("tol", 1e-2);
+            const double etaMax = prm.template get<double>("forcing_max", 0.1);
+            const double gamma = prm.template get<double>("forcing_gamma", 0.9);
+            const double alpha = prm.template get<double>("forcing_alpha", 2.0);
+#if HAVE_MPI
+            const double norm = isParallel() ? comm_->norm(*rhs_) : rhs_->two_norm();
+#else
+            const double norm = rhs_->two_norm();
+#endif
+            double eta = etaMax;
+            if (!simulator_.problem().iterationContext().isFirstGlobalIteration() &&
+                forcingLastNorm_ > 0.0)
+            {
+                eta = gamma * std::pow(norm / forcingLastNorm_, alpha);
+                const double safeguard = gamma * std::pow(forcingLastEta_, alpha);
+                if (safeguard > 0.1) {
+                    eta = std::max(eta, safeguard);
+                }
+                eta = std::min(eta, etaMax);
+            }
+            eta = std::max(eta, tol);
+            forcingLastNorm_ = norm;
+            forcingLastEta_ = eta;
+            return eta;
+        }
+
         Matrix& getMatrix()
         {
             return *matrix_;
@@ -725,6 +773,10 @@ std::unique_ptr<Matrix> blockJacobiAdjacency(const Grid& grid,
         std::vector<int> interiorRows_;
 
         int domainIndex_ = -1;
+
+        // the residual norm and the linear tolerance of the last solve (forcingTerm_())
+        double forcingLastNorm_ = 0.0;
+        double forcingLastEta_ = 0.0;
 
         // Number of well equations the current solver was built for, or -1 if
         // no solver has been built yet.  See shouldCreateSolver().
