@@ -368,14 +368,12 @@ private:
                                  const FlashSettings& flashSettings)
     {
         const unsigned eosRegionIdx = problem.eosRegionIndex(globalIdx);
-        using Enthalpy = typename FlashEnthalpy<Scalar, FluidSystem>::Enthalpy;
         auto& molar = *phaseMolarEnthalpy_;
         if (!flashSettings.enthalpyPrimary) {
             // with the enthalpy primary, the isenthalpic flash has set them
             for (unsigned i = 0; i < 2; ++i) {
-                molar[i] = Enthalpy::departurePhaseEnthalpy(fluidState_, hydrocarbonPhase_(i),
-                                                            FlashEnthalpy<Scalar, FluidSystem>::cpTable(),
-                                                            eosRegionIdx);
+                molar[i] = FlashEnthalpy<Scalar, FluidSystem>::molarPhaseEnthalpy(
+                    fluidState_, hydrocarbonPhase_(i), eosRegionIdx);
             }
         }
         for (unsigned i = 0; i < 2; ++i) {

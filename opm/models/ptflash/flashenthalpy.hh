@@ -45,6 +45,7 @@
 #include <opm/material/components/H2O.hpp>
 #include <opm/material/components/N2.hpp>
 #include <opm/material/components/SimpleCO2.hpp>
+#include <opm/material/Constants.hpp>
 #include <opm/material/common/MathToolbox.hpp>
 #include <opm/material/constraintsolvers/MixtureEnthalpy.hpp>
 #include <opm/material/constraintsolvers/PTFlashMethod.hpp>
@@ -86,21 +87,79 @@ public:
     }
 
     /*!
-     * \brief Specific enthalpy [J/kg] of phase phaseIdx of a flashed state, on
+     * \brief Molar enthalpy [J/mol] of phase phaseIdx of a flashed state, on
      *        the cubic root of that phase, with the derivatives of the state.
      *
-     * The temperature derivative of the departure part is a central
-     * difference (MixtureEnthalpy::departurePhaseEnthalpy); every other
-     * derivative is carried by the value type.
+     * As MixtureEnthalpy::departurePhaseEnthalpy: the ideal-gas part plus
+     * -R T^2 dS/dT, S = sum_i w_i ln(phi_i) on the phase's root, dS/dT by a
+     * difference over departureTemperatureStep. Near the critical region
+     * the root of a phase can change inside +-step (a root that exists on one
+     * side only); the central difference then measures the jump between the
+     * roots, millions of J/mol (the PLUME decks, 297.7 K and 66 bar). Where the
+     * forward and backward slopes disagree, the one-sided difference on the
+     * side where the root stays (the smaller slope) is taken instead.
      */
+    template <class FluidState>
+    static typename FluidState::ValueType
+    molarPhaseEnthalpy(const FluidState& fluidState,
+                       const unsigned phaseIdx,
+                       const unsigned eosRegionIdx)
+    {
+        using Eval = typename FluidState::ValueType;
+        using ParamCache = typename FluidSystem::template ParameterCache<Eval>;
+        const auto sumLnPhi = [&](const FluidState& state) {
+            ParamCache cache(eosRegionIdx);
+            return Enthalpy::phaseSumLnPhi(state, cache, phaseIdx);
+        };
+        const Eval& T = fluidState.temperature(phaseIdx);
+        FluidState above = fluidState;
+        FluidState below = fluidState;
+        above.setTemperature(T + departureTemperatureStep);
+        below.setTemperature(T - departureTemperatureStep);
+        const Eval s0 = sumLnPhi(fluidState);
+        const Eval sAbove = sumLnPhi(above);
+        const Eval sBelow = sumLnPhi(below);
+        const Scalar forward = (getValue(sAbove) - getValue(s0)) / departureTemperatureStep;
+        const Scalar backward = (getValue(s0) - getValue(sBelow)) / departureTemperatureStep;
+        Eval dSdT;
+        if (std::abs(forward - backward)
+            <= oneSidedSwitch * std::max(std::abs(forward), std::abs(backward)) + 1e-12) {
+            dSdT = (sAbove - sBelow) / (2.0 * departureTemperatureStep);
+        }
+        else {
+            auto& stats = oneSidedCount_();
+            ++stats;
+            dSdT = std::abs(forward) < std::abs(backward)
+                ? (sAbove - s0) / departureTemperatureStep
+                : (s0 - sBelow) / departureTemperatureStep;
+        }
+        return Enthalpy::phaseEnthalpy(fluidState, phaseIdx, cpTable())
+             - Constants<Scalar>::R * T * T * dSdT;
+    }
+
+    //! Specific enthalpy [J/kg] of phase phaseIdx, molarPhaseEnthalpy() over
+    //! the phase's average molar mass.
     template <class FluidState>
     static typename FluidState::ValueType
     specificPhaseEnthalpy(const FluidState& fluidState,
                           const unsigned phaseIdx,
                           const unsigned eosRegionIdx)
     {
-        return Enthalpy::departurePhaseEnthalpy(fluidState, phaseIdx, cpTable(), eosRegionIdx)
+        return molarPhaseEnthalpy(fluidState, phaseIdx, eosRegionIdx)
              / fluidState.averageMolarMass(phaseIdx);
+    }
+
+    //! Step [K] of the temperature difference, as in MixtureEnthalpy
+    static constexpr Scalar departureTemperatureStep = 1e-3;
+    //! Relative disagreement of the forward and backward slopes above which
+    //! a one-sided difference is taken
+    static constexpr Scalar oneSidedSwitch = 1e-2;
+
+    //! one-sided differences taken by this thread
+    static long& oneSidedCount_()
+    {
+        thread_local long count = 0;
+        return count;
     }
 
     //! The split at the temperature of an isenthalpic flash, see splitAtTemperature().
@@ -158,8 +217,7 @@ public:
 
         Split<Eval> split;
         for (unsigned i = 0; i < 2; ++i) {
-            split.molarEnthalpy[i] = Enthalpy::departurePhaseEnthalpy(fluidState, phase_(i), cpTable(),
-                                                                      eosRegionIdx);
+            split.molarEnthalpy[i] = molarPhaseEnthalpy(fluidState, phase_(i), eosRegionIdx);
         }
         const Eval L = fluidState.L();
         const Eval mixture = L * split.molarEnthalpy[0] + (1.0 - L) * split.molarEnthalpy[1];

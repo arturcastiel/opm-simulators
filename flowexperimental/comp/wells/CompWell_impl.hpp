@@ -304,10 +304,8 @@ updateWellboreContents()
             using Thermo = FlashEnthalpy<Scalar, FluidSystem>;
             const EvalWell L = fluid_state.L();
             const EvalWell molar_enthalpy
-                = L * Thermo::Enthalpy::departurePhaseEnthalpy(fluid_state, FluidSystem::oilPhaseIdx,
-                                                               Thermo::cpTable(), eos_region_)
-                + (1.0 - L) * Thermo::Enthalpy::departurePhaseEnthalpy(fluid_state, FluidSystem::gasPhaseIdx,
-                                                                       Thermo::cpTable(), eos_region_);
+                = L * Thermo::molarPhaseEnthalpy(fluid_state, FluidSystem::oilPhaseIdx, eos_region_)
+                + (1.0 - L) * Thermo::molarPhaseEnthalpy(fluid_state, FluidSystem::gasPhaseIdx, eos_region_);
             EvalWell molar_mass = 0.;
             for (unsigned comp_idx = 0; comp_idx < num_comp; ++comp_idx) {
                 molar_mass += fluid_state.moleFraction(comp_idx) * FluidSystem::molarMass(comp_idx);
