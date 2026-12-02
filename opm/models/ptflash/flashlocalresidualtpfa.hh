@@ -137,6 +137,15 @@ public:
                 continue;
             }
 
+            // A phase absent from both cells has no mobility in either (zero value,
+            // and no derivatives in the interior cell, whose derivatives the flux
+            // takes): whichever cell is upstream, its flux and every derivative of it
+            // are zero, so the terms below would only add zeros.
+            if (Toolbox::value(intQuantsEx.mobility(phaseIdx, nbInfo.faceDir)) == 0 &&
+                isZero_(intQuantsIn.mobility(phaseIdx, nbInfo.faceDir))) {
+                continue;
+            }
+
             short upIdx = interiorIdx;
             short dnIdx = exteriorIdx;
             Evaluation pressureDifference;
@@ -218,6 +227,21 @@ public:
                                    "by the compositional model yet");
         }
         bdyFlux = 0.0;
+    }
+
+private:
+    //! Whether an evaluation is zero in its value and every derivative.
+    static bool isZero_(const Evaluation& e)
+    {
+        if (e.value() != 0) {
+            return false;
+        }
+        for (int varIdx = 0; varIdx < e.size(); ++varIdx) {
+            if (e.derivative(varIdx) != 0) {
+                return false;
+            }
+        }
+        return true;
     }
 };
 
