@@ -86,6 +86,21 @@ struct FlashSolverMemory<FlashSolver,
     using MemoryOptions = typename FlashSolver::MemoryOptions;
 };
 
+// What a flash solver's start from a prediction reads of a cell's last answer:
+// the solver's PreviousAnswer where it has one, else the whole fluid state.
+template <class FlashSolver, class Evaluation, class FluidState>
+struct FlashLastAnswer
+{
+    using type = FluidState;
+};
+
+template <class FlashSolver, class Evaluation, class FluidState>
+    requires requires { typename FlashSolver::template PreviousAnswer<Evaluation>; }
+struct FlashLastAnswer<FlashSolver, Evaluation, FluidState>
+{
+    using type = typename FlashSolver::template PreviousAnswer<Evaluation>;
+};
+
 } // namespace detail
 
 /*!
@@ -147,10 +162,13 @@ public:
     //! Fluid state without derivatives, e.g. for boundary conditions
     using ScalarFluidState = CompositionalFluidState<Scalar, FluidSystem, enableEnergy>;
 
+    //! What the flash's prediction reads of a cell's last answer.
+    using LastAnswer = typename detail::FlashLastAnswer<FlashSolver, Evaluation, FluidState>::type;
+
     //! Whether the flash solver can start from a prediction of a cell's last
     //! answer along the change of its state (a solve() with the last answer).
     static constexpr bool flashCanPredict
-        = requires(FluidState& fluidState, const FluidState& previous) {
+        = requires(FluidState& fluidState, const LastAnswer& previous) {
               FlashSolver::solve(fluidState, previous, PTFlashMethod::SsiNewton, Scalar{}, 0u, 0);
           };
 
@@ -281,7 +299,7 @@ public:
 
         // The cell's last two-phase answer with its derivatives, before the
         // update overwrites it: the flash predicts its start from it.
-        std::optional<FluidState> lastAnswer;
+        std::optional<LastAnswer> lastAnswer;
         if constexpr (flashCanPredict) {
             if (hint && flashSettings.memory.predict) {
                 lastAnswer.emplace(fluidState_);
@@ -315,7 +333,7 @@ private:
                                 const MaterialLawParams& materialParams,
                                 ParameterCache& paramCache,
                                 const FlashSettings& flashSettings,
-                                const FluidState* lastAnswer = nullptr)
+                                const LastAnswer* lastAnswer = nullptr)
     {
         const unsigned eosRegionIdx = problem.eosRegionIndex(globalIdx);
         const Scalar flashTolerance = flashSettings.tolerance;
