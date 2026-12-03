@@ -1147,6 +1147,11 @@ public:
             LocalResidualT::template computeStorage<Evaluation>(adres, intQuantsIn);
         }
         setResAndJacobi(res, bMat, adres);
+        if constexpr (!useGPU && requires { model.storeStorageJacobian(globI, bMat); }) {
+            // the CPR weights of this linear system read these derivatives
+            // instead of computing the storage term again
+            model.storeStorageJacobian(globI, bMat);
+        }
 
         if constexpr (!useGPU) { // Cached storage not enabled for GPU
             // Either use cached storage term, or compute it on the fly.

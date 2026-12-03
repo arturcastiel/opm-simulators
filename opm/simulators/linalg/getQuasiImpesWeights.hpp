@@ -173,6 +173,16 @@ namespace Amg
                 model.localLinearizer(0).localResidual().template
                     computeStorage<typename Storage::value_type>(storage, *model.cachedIntensiveQuantities(cell, 0u));
             };
+
+        //! True when the model keeps the storage derivatives that the
+        //! linearization computed for its cells (nullptr where it has none for
+        //! a cell's current intensive quantities).
+        template <class Model>
+        constexpr bool storageJacobianFromLinearization =
+            requires(const Model& model, unsigned cell)
+            {
+                model.storageJacobian(cell);
+            };
     } // namespace detail
 
     template<class Vector, class ElementContext, class Model, class ElementChunksType>
@@ -217,8 +227,23 @@ namespace Amg
                     // a copy of the same object.
                     index = model.dofMapper().index(elem);
                     if (const auto* intQuants = model.cachedIntensiveQuantities(index, /*timeIdx=*/0)) {
-                        model.localLinearizer(thread_id).localResidual().template
-                            computeStorage<Evaluation>(storage, *intQuants);
+                        bool kept = false;
+                        if constexpr (detail::storageJacobianFromLinearization<Model>) {
+                            // the derivatives the linearization computed from the
+                            // same quantities; only they are read below
+                            if (const auto* jacobian = model.storageJacobian(index)) {
+                                for (int ii = 0; ii < numEq; ++ii) {
+                                    for (int jj = 0; jj < numEq; ++jj) {
+                                        storage[ii].setDerivative(jj, (*jacobian)[ii][jj]);
+                                    }
+                                }
+                                kept = true;
+                            }
+                        }
+                        if (!kept) {
+                            model.localLinearizer(thread_id).localResidual().template
+                                computeStorage<Evaluation>(storage, *intQuants);
+                        }
                         const auto extrusionFactor = intQuants->extrusionFactor();
                         const auto scvVolume = elem.geometry().volume() * extrusionFactor;
                         storage_scale = scvVolume / elemCtx.simulator().timeStepSize();
