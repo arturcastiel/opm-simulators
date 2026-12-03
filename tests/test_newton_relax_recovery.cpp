@@ -46,6 +46,7 @@ BOOST_AUTO_TEST_CASE(ReadsTheRule)
     BOOST_CHECK_EQUAL(reset.iterations(), 2);
     BOOST_CHECK(NewtonRelaxationRecovery{"step:1"}.rule() == Rule::Step);
     BOOST_CHECK(NewtonRelaxationRecovery{"mono:3"}.rule() == Rule::Monotone);
+    BOOST_CHECK(NewtonRelaxationRecovery{"rate:1"}.rule() == Rule::Rate);
     BOOST_CHECK_EQUAL(NewtonRelaxationRecovery{"mono:3"}.iterations(), 3);
 
     for (const auto* bad : {"", "on", "reset", "reset:", "reset:0", "reset:-1", "reset:x", "dampen:1"}) {
@@ -109,6 +110,21 @@ BOOST_AUTO_TEST_CASE(MonotoneNeedsEveryNormToFall)
     BOOST_CHECK_EQUAL(mono.relaxation(false, 0.9, 0.1, oneRising, false), 0.9);
     BOOST_CHECK_EQUAL(mono.relaxation(false, 0.9, 0.1, History{{1.0e-3, 2.0e-3}}, false), 0.9);
     BOOST_CHECK_EQUAL(mono.relaxation(false, 0.9, 0.1, falling, false), 1.0);
+}
+
+BOOST_AUTO_TEST_CASE(RateNeedsTheDampedContraction)
+{
+    // at relaxation 0.9 every norm must fall to 1.2 * 0.1 = 0.12 of its value
+    NewtonRelaxationRecovery rate{"rate:1"};
+    const History slow{{1.0e-3, 2.0e-3}, {1.0e-4, 5.0e-4}};    // 0.1 and 0.25
+    const History damped{{1.0e-3, 2.0e-3}, {1.0e-4, 2.2e-4}};  // 0.1 and 0.11
+    BOOST_CHECK_EQUAL(rate.relaxation(false, 0.9, 0.1, slow, false), 0.9);
+    BOOST_CHECK_EQUAL(rate.relaxation(false, 0.9, 0.1, damped, false), 1.0);
+    // at relaxation 0.5 a contraction to 0.5 is the damped rate
+    NewtonRelaxationRecovery half{"rate:1"};
+    const History halving{{1.0e-3, 2.0e-3}, {5.0e-4, 1.0e-3}};
+    BOOST_CHECK_EQUAL(half.relaxation(false, 0.5, 0.1, halving, false), 1.0);
+    BOOST_CHECK_EQUAL(NewtonRelaxationRecovery{"rate:1"}.relaxation(false, 0.9, 0.1, halving, false), 0.9);
 }
 
 BOOST_AUTO_TEST_CASE(NothingToRecoverAtOne)

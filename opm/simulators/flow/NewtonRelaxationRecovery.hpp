@@ -24,7 +24,7 @@
 namespace Opm::Parameters {
 
 // Whether the Newton relaxation lowered by the update stabilization recovers
-// within a time step: off, reset:K, step:K or mono:K (NewtonRelaxationRecovery).
+// within a time step: off, reset:K, step:K, mono:K or rate:K (NewtonRelaxationRecovery).
 struct NewtonRelaxRecovery { static constexpr auto value = "off"; };
 
 } // namespace Opm::Parameters
@@ -41,16 +41,22 @@ namespace Opm {
 ///   Step     raised by the increment in every iteration without oscillation
 ///            from the K-th on;
 ///   Monotone back to 1 after K iterations without oscillation in which no
-///            residual norm rose.
+///            residual norm rose;
+///   Rate     back to 1 after K iterations without oscillation in which every
+///            residual norm fell at least to 1.2 (1 - relaxation) times its
+///            previous value. Damped Newton contracts the residual by the
+///            factor (1 - relaxation) exactly once the full step converges
+///            quadratically, so this rule recovers in the tail of a step and
+///            not while the iteration is still far from the solution.
 /// The convergence test is not touched.
 class NewtonRelaxationRecovery
 {
 public:
-    enum class Rule { Off, Reset, Step, Monotone };
+    enum class Rule { Off, Reset, Step, Monotone, Rate };
 
     NewtonRelaxationRecovery() = default;
 
-    /// Reads "off" or "<reset|step|mono>:<K>" with K >= 1.
+    /// Reads "off" or "<reset|step|mono|rate>:<K>" with K >= 1.
     explicit NewtonRelaxationRecovery(const std::string& spec);
 
     /// The rule given by the run-time parameter NewtonRelaxRecovery.

@@ -27,6 +27,14 @@
 #include <functional>
 #include <stdexcept>
 
+namespace {
+
+// How close to the damped rate (1 - relaxation) the contraction of every
+// residual norm must be for the Rate rule.
+constexpr double rateFactor = 1.2;
+
+} // Anonymous namespace
+
 namespace Opm {
 
 NewtonRelaxationRecovery::NewtonRelaxationRecovery(const std::string& spec)
@@ -42,9 +50,11 @@ NewtonRelaxationRecovery::NewtonRelaxationRecovery(const std::string& spec)
         rule_ = Rule::Step;
     } else if (name == "mono") {
         rule_ = Rule::Monotone;
+    } else if (name == "rate") {
+        rule_ = Rule::Rate;
     } else {
         throw std::invalid_argument("Unknown Newton relaxation recovery '" + spec +
-                                    "': use off, reset:K, step:K or mono:K");
+                                    "': use off, reset:K, step:K, mono:K or rate:K");
     }
     const auto count = colon == std::string::npos ? std::string{} : spec.substr(colon + 1);
     if (count.empty() || !std::ranges::all_of(count, [](const char c) { return c >= '0' && c <= '9'; })
@@ -68,8 +78,10 @@ void NewtonRelaxationRecovery::registerParameters()
          "recovers within a time step: off (it stays for the rest of the step), "
          "reset:K (back to 1 after K iterations without oscillation), step:K "
          "(raised by the relaxation increment in every such iteration from the "
-         "K-th on) or mono:K (back to 1 after K such iterations in which no "
-         "residual norm rose)");
+         "K-th on), mono:K (back to 1 after K such iterations in which no "
+         "residual norm rose) or rate:K (back to 1 after K such iterations in "
+         "which every residual norm fell at least to 1.2 (1 - relaxation) times "
+         "its previous value, the rate of damped Newton near the solution)");
 }
 
 template <class Scalar>
@@ -86,10 +98,15 @@ relaxation(const bool oscillating,
     }
 
     bool quiet = true;
+    const std::size_t n = residualHistory.size();
     if (rule_ == Rule::Monotone) {
-        const std::size_t n = residualHistory.size();
         quiet = n >= 2 && std::ranges::equal(residualHistory[n - 1], residualHistory[n - 2],
                                              std::less_equal<>{});
+    } else if (rule_ == Rule::Rate) {
+        const Scalar factor = static_cast<Scalar>(rateFactor) * (1 - relaxation);
+        quiet = n >= 2 && std::ranges::equal(residualHistory[n - 1], residualHistory[n - 2],
+                                             [factor](const Scalar now, const Scalar before)
+                                             { return now <= factor * before; });
     }
     quiet_ = quiet ? quiet_ + 1 : 0;
     if (quiet_ < iterations_) {
