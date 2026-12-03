@@ -383,6 +383,7 @@ public:
 private:
     Scalar hot10PrevL_{-1};
     bool hot10FirstIteration_{true};
+    int hot10Changes_{0};
 
     double hot10Enthalpy_([[maybe_unused]] unsigned phaseIdx) const
     {
@@ -570,12 +571,20 @@ private:
         // hot10 diagnosis (HOT10_LABEL set): inside a time step's Newton loop, a single
         // phase with one equation-of-state root keeps the label of the cell's previous
         // iterate. With one root both labels have the same molar volume and composition.
-        static const bool hot10Label = std::getenv("HOT10_LABEL") != nullptr;
+        // HOT10_LABEL=1: always keep; HOT10_LABEL=2: allow one change per time step, keep after that.
+        static const int hot10Label = std::getenv("HOT10_LABEL") ? std::atoi(std::getenv("HOT10_LABEL")) : 0;
+        if (hot10FirstIteration_) {
+            hot10Changes_ = 0;
+        }
         if (hot10Label && !hot10FirstIteration_ && (hot10PrevL_ == 0 || hot10PrevL_ == 1)) {
             const Scalar Lnow = getValue(fluidState_.L());
-            if ((Lnow == 0 || Lnow == 1) && Lnow != hot10PrevL_
+            const bool flip = (Lnow == 0 || Lnow == 1) && Lnow != hot10PrevL_
                 && getValue(paramCache.molarVolume(FluidSystem::oilPhaseIdx))
-                    == getValue(paramCache.molarVolume(FluidSystem::gasPhaseIdx))) {
+                    == getValue(paramCache.molarVolume(FluidSystem::gasPhaseIdx));
+            if (flip && hot10Label == 2 && hot10Changes_ == 0) {
+                ++hot10Changes_;
+            }
+            else if (flip) {
                 fluidState_.setLvalue(Evaluation{hot10PrevL_});
                 static std::atomic<long> holds{0};
                 const long n = ++holds;
