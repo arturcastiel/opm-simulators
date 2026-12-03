@@ -29,6 +29,7 @@
 #include <opm/material/constraintsolvers/PTFlash.hpp>
 #include <opm/material/densead/Evaluation.hpp>
 #include <opm/material/densead/Math.hpp>
+#include <opm/material/fluidstates/CompositionalFluidState.hpp>
 #include <opm/material/fluidsystems/GenericOilGasWaterFluidSystem.hpp>
 #include <opm/models/ptflash/flashintensivequantities.hh>
 #include <opm/models/ptflash/flashlocalresidual.hh>
@@ -445,7 +446,86 @@ void checkKeptStorageDerivatives(double temperature,
     BOOST_CHECK(differs);
 }
 
+// The scalar state of a cell's hydrocarbon phases, as the generated phase
+// properties set it.
+template<bool waterEnabled>
+Opm::CompositionalFluidState<double, FluidSystem<waterEnabled>>
+phaseValues(const IntensiveQuantities<waterEnabled>& iq)
+{
+    using FS = FluidSystem<waterEnabled>;
+    Opm::CompositionalFluidState<double, FS> values;
+    values.setTemperature(iq.fluidState().temperature(0).value());
+    for (const unsigned phaseIdx : {static_cast<unsigned>(FS::oilPhaseIdx),
+                                    static_cast<unsigned>(FS::gasPhaseIdx)}) {
+        values.setPressure(phaseIdx, iq.fluidState().pressure(phaseIdx).value());
+        for (unsigned compIdx = 0; compIdx < numComponents; ++compIdx) {
+            values.setMoleFraction(phaseIdx, compIdx,
+                                   iq.fluidState().moleFraction(phaseIdx, compIdx).value());
+        }
+    }
+    return values;
+}
+
+// The flash keeps the parameter cache of its last two-phase derivative pass:
+// at the answer's state it gives the phase properties of a new cache bit for
+// bit; one bit away from that state, or after a single-phase answer, it gives
+// none.
+template<bool waterEnabled>
+void checkKeptFlashCache(const std::array<double, numEq<waterEnabled>>& twoPhase,
+                         const std::array<double, numEq<waterEnabled>>& onePhase)
+{
+    using FS = FluidSystem<waterEnabled>;
+    using Flash = Opm::PTFlash<double, FS>;
+    using Cache = typename FS::template ParameterCache<double>;
+    TestSimulator<waterEnabled> simulator;
+    simulator.problem.temperature_ = 300.0;
+    simulator.primary.values = twoPhase;
+    TestContext<waterEnabled> context{simulator};
+    context.updatePrimaryIntensiveQuantities(0);
+    const double liquidFraction = context.iq.fluidState().L().value();
+    BOOST_REQUIRE_GT(liquidFraction, 1.0e-10);
+    BOOST_REQUIRE_LT(liquidFraction, 1.0 - 1.0e-10);
+
+    const auto values = phaseValues<waterEnabled>(context.iq);
+    const Cache* kept = Flash::lastTwoPhaseCache(values, 0);
+    BOOST_REQUIRE(kept != nullptr);
+    Cache fresh(0);
+    for (const unsigned phaseIdx : {static_cast<unsigned>(FS::oilPhaseIdx),
+                                    static_cast<unsigned>(FS::gasPhaseIdx)}) {
+        BOOST_TEST_CONTEXT("water enabled = " << waterEnabled << ", phase = " << phaseIdx) {
+            fresh.updatePhase(values, phaseIdx);
+            typename FS::PhasePropertyValues keptValue, freshValue;
+            typename FS::PhasePropertySlopes keptSlope, freshSlope;
+            BOOST_REQUIRE(FS::phasePropertyDerivatives(values, *kept, phaseIdx, keptValue, keptSlope));
+            BOOST_REQUIRE(FS::phasePropertyDerivatives(values, fresh, phaseIdx, freshValue, freshSlope));
+            for (std::size_t property = 0; property < keptValue.size(); ++property) {
+                BOOST_CHECK_EQUAL(keptValue[property], freshValue[property]);
+                for (std::size_t variable = 0; variable < keptSlope[property].size(); ++variable) {
+                    BOOST_CHECK_EQUAL(keptSlope[property][variable], freshSlope[property][variable]);
+                }
+            }
+        }
+    }
+
+    auto moved = values;
+    const double y0 = values.moleFraction(FS::gasPhaseIdx, 0);
+    moved.setMoleFraction(FS::gasPhaseIdx, 0, std::nextafter(y0, 2.0));
+    BOOST_CHECK(Flash::lastTwoPhaseCache(moved, 0) == nullptr);
+
+    simulator.primary.values = onePhase;
+    context.updatePrimaryIntensiveQuantities(0);
+    const double singleFraction = context.iq.fluidState().L().value();
+    BOOST_REQUIRE(singleFraction < 1.0e-10 || singleFraction > 1.0 - 1.0e-10);
+    BOOST_CHECK(Flash::lastTwoPhaseCache(phaseValues<waterEnabled>(context.iq), 0) == nullptr);
+}
+
 } // namespace
+
+BOOST_AUTO_TEST_CASE(KeptFlashCache)
+{
+    checkKeptFlashCache<false>({1.0e7, 0.5, 0.3}, {1.0e7, 0.001, 0.001});
+    checkKeptFlashCache<true>({1.0e7, 0.5, 0.3, 0.3}, {1.0e7, 0.001, 0.001, 0.3});
+}
 
 BOOST_AUTO_TEST_CASE(KeptStorageDerivatives)
 {
