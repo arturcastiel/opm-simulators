@@ -57,34 +57,34 @@ BOOST_AUTO_TEST_CASE(OffKeepsTheLoweredRelaxation)
 {
     NewtonRelaxationRecovery off;
     for (int it = 0; it < 5; ++it) {
-        BOOST_CHECK_EQUAL(off.relaxation(false, 0.9, 0.1, falling), 0.9);
+        BOOST_CHECK_EQUAL(off.relaxation(false, 0.9, 0.1, falling, false), 0.9);
     }
 }
 
 BOOST_AUTO_TEST_CASE(ResetAfterKQuietIterations)
 {
     NewtonRelaxationRecovery reset{"reset:2"};
-    BOOST_CHECK_EQUAL(reset.relaxation(true, 0.9, 0.1, falling), 0.9);
-    BOOST_CHECK_EQUAL(reset.relaxation(false, 0.9, 0.1, falling), 0.9);
-    BOOST_CHECK_EQUAL(reset.relaxation(false, 0.9, 0.1, falling), 1.0);
+    BOOST_CHECK_EQUAL(reset.relaxation(true, 0.9, 0.1, falling, false), 0.9);
+    BOOST_CHECK_EQUAL(reset.relaxation(false, 0.9, 0.1, falling, false), 0.9);
+    BOOST_CHECK_EQUAL(reset.relaxation(false, 0.9, 0.1, falling, false), 1.0);
 }
 
 BOOST_AUTO_TEST_CASE(AnOscillationRestartsTheCount)
 {
     NewtonRelaxationRecovery reset{"reset:2"};
-    BOOST_CHECK_EQUAL(reset.relaxation(false, 0.9, 0.1, falling), 0.9);
-    BOOST_CHECK_EQUAL(reset.relaxation(true, 0.8, 0.1, falling), 0.8);
-    BOOST_CHECK_EQUAL(reset.relaxation(false, 0.8, 0.1, falling), 0.8);
-    BOOST_CHECK_EQUAL(reset.relaxation(false, 0.8, 0.1, falling), 1.0);
+    BOOST_CHECK_EQUAL(reset.relaxation(false, 0.9, 0.1, falling, false), 0.9);
+    BOOST_CHECK_EQUAL(reset.relaxation(true, 0.8, 0.1, falling, false), 0.8);
+    BOOST_CHECK_EQUAL(reset.relaxation(false, 0.8, 0.1, falling, false), 0.8);
+    BOOST_CHECK_EQUAL(reset.relaxation(false, 0.8, 0.1, falling, false), 1.0);
 }
 
 BOOST_AUTO_TEST_CASE(ANewTimeStepRestartsTheCount)
 {
     NewtonRelaxationRecovery reset{"reset:2"};
-    BOOST_CHECK_EQUAL(reset.relaxation(false, 0.9, 0.1, falling), 0.9);
+    BOOST_CHECK_EQUAL(reset.relaxation(false, 0.9, 0.1, falling, false), 0.9);
     reset.beginTimeStep();
-    BOOST_CHECK_EQUAL(reset.relaxation(false, 0.9, 0.1, falling), 0.9);
-    BOOST_CHECK_EQUAL(reset.relaxation(false, 0.9, 0.1, falling), 1.0);
+    BOOST_CHECK_EQUAL(reset.relaxation(false, 0.9, 0.1, falling, false), 0.9);
+    BOOST_CHECK_EQUAL(reset.relaxation(false, 0.9, 0.1, falling, false), 1.0);
 }
 
 BOOST_AUTO_TEST_CASE(StepRaisesByTheIncrementUpToExactlyOne)
@@ -95,24 +95,24 @@ BOOST_AUTO_TEST_CASE(StepRaisesByTheIncrementUpToExactlyOne)
     for (int i = 0; i < 3; ++i) {
         relaxation -= 0.1;
     }
-    relaxation = step.relaxation(false, relaxation, 0.1, falling);
+    relaxation = step.relaxation(false, relaxation, 0.1, falling, false);
     BOOST_CHECK_CLOSE(relaxation, 0.8, 1e-10);
-    relaxation = step.relaxation(false, relaxation, 0.1, falling);
+    relaxation = step.relaxation(false, relaxation, 0.1, falling, false);
     BOOST_CHECK_CLOSE(relaxation, 0.9, 1e-10);
-    relaxation = step.relaxation(false, relaxation, 0.1, falling);
+    relaxation = step.relaxation(false, relaxation, 0.1, falling, false);
     BOOST_CHECK_EQUAL(relaxation, 1.0);
 }
 
 BOOST_AUTO_TEST_CASE(MonotoneNeedsEveryNormToFall)
 {
     NewtonRelaxationRecovery mono{"mono:1"};
-    BOOST_CHECK_EQUAL(mono.relaxation(false, 0.9, 0.1, oneRising), 0.9);
-    BOOST_CHECK_EQUAL(mono.relaxation(false, 0.9, 0.1, History{{1.0e-3, 2.0e-3}}), 0.9);
-    BOOST_CHECK_EQUAL(mono.relaxation(false, 0.9, 0.1, falling), 1.0);
+    BOOST_CHECK_EQUAL(mono.relaxation(false, 0.9, 0.1, oneRising, false), 0.9);
+    BOOST_CHECK_EQUAL(mono.relaxation(false, 0.9, 0.1, History{{1.0e-3, 2.0e-3}}, false), 0.9);
+    BOOST_CHECK_EQUAL(mono.relaxation(false, 0.9, 0.1, falling, false), 1.0);
 }
 
 BOOST_AUTO_TEST_CASE(NothingToRecoverAtOne)
 {
     NewtonRelaxationRecovery reset{"reset:1"};
-    BOOST_CHECK_EQUAL(reset.relaxation(false, 1.0, 0.1, falling), 1.0);
+    BOOST_CHECK_EQUAL(reset.relaxation(false, 1.0, 0.1, falling, false), 1.0);
 }

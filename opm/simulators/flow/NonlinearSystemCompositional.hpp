@@ -38,14 +38,6 @@
 #include <filesystem>
 #include <vector>
 
-namespace Opm::Parameters {
-
-// Whether the Newton relaxation lowered by the update stabilization recovers
-// within a time step: off, reset:K, step:K or mono:K (NewtonRelaxationRecovery).
-struct NewtonRelaxRecovery { static constexpr auto value = "off"; };
-
-} // namespace Opm::Parameters
-
 namespace Opm {
 
 template <class TypeTag>

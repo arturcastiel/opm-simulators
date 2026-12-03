@@ -134,6 +134,7 @@ list (APPEND MAIN_SOURCE_FILES
   opm/simulators/flow/Main.cpp
   opm/simulators/flow/MechContainer.cpp
   opm/simulators/flow/MixingRateControls.cpp
+  opm/simulators/flow/NewtonRelaxationRecovery.cpp
   opm/simulators/flow/NlddReporting.cpp
   opm/simulators/flow/NonlinearSolver.cpp
   opm/simulators/flow/NumericalAquiferEquilibrationCheck.cpp

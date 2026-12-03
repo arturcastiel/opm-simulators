@@ -49,7 +49,7 @@ NonlinearSystemCompositional(Simulator& simulator,
                              CompWellModel<TypeTag>& wellModel,
                              const bool terminalOutput)
     : ParentType(simulator, param, wellModel, terminalOutput)
-    , relax_recovery_(Parameters::Get<Parameters::NewtonRelaxRecovery>())
+    , relax_recovery_(NewtonRelaxationRecovery::fromParameters())
 {
     if (Parameters::linearSolverAcceleratorTypeFromCLI() != Parameters::LinearSolverAcceleratorType::CPU
         || Parameters::Get<Parameters::AcceleratorMode>() != "none") {
@@ -66,13 +66,7 @@ void
 NonlinearSystemCompositional<TypeTag>::
 registerParameters()
 {
-    Parameters::Register<Parameters::NewtonRelaxRecovery>
-        ("Whether the Newton relaxation lowered by the update stabilization "
-         "recovers within a time step: off (it stays for the rest of the step), "
-         "reset:K (back to 1 after K iterations without oscillation), step:K "
-         "(raised by the relaxation increment in every such iteration from the "
-         "K-th on) or mono:K (back to 1 after K such iterations in which no "
-         "residual norm rose)");
+    NewtonRelaxationRecovery::registerParameters();
 }
 
 template <class TypeTag>
@@ -269,18 +263,12 @@ nonlinearIterationNewton(const SimulatorTimerInterface& timer,
             }
 
             if (this->relax_recovery_.rule() != NewtonRelaxationRecovery::Rule::Off) {
-                const Scalar relaxation =
+                this->current_relaxation_ =
                     this->relax_recovery_.relaxation(isOscillate,
                                                      this->current_relaxation_,
                                                      nonlinearSolver.relaxIncrement(),
-                                                     this->residual_norms_history_);
-                if (relaxation != this->current_relaxation_) {
-                    this->current_relaxation_ = relaxation;
-                    if (this->terminalOutputEnabled()) {
-                        OpmLog::info("    No oscillation any more: Relaxation set to "
-                                     + std::to_string(this->current_relaxation_));
-                    }
-                }
+                                                     this->residual_norms_history_,
+                                                     this->terminalOutputEnabled());
             }
 
             nonlinearSolver.stabilizeNonlinearUpdate(x, this->dx_old_, this->current_relaxation_);

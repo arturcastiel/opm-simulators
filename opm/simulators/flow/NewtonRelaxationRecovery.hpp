@@ -18,12 +18,16 @@
 #ifndef OPM_NEWTON_RELAXATION_RECOVERY_HEADER_INCLUDED
 #define OPM_NEWTON_RELAXATION_RECOVERY_HEADER_INCLUDED
 
-#include <algorithm>
-#include <cstddef>
-#include <functional>
-#include <stdexcept>
 #include <string>
 #include <vector>
+
+namespace Opm::Parameters {
+
+// Whether the Newton relaxation lowered by the update stabilization recovers
+// within a time step: off, reset:K, step:K or mono:K (NewtonRelaxationRecovery).
+struct NewtonRelaxRecovery { static constexpr auto value = "off"; };
+
+} // namespace Opm::Parameters
 
 namespace Opm {
 
@@ -47,31 +51,12 @@ public:
     NewtonRelaxationRecovery() = default;
 
     /// Reads "off" or "<reset|step|mono>:<K>" with K >= 1.
-    explicit NewtonRelaxationRecovery(const std::string& spec)
-    {
-        if (spec == "off") {
-            return;
-        }
-        const auto colon = spec.find(':');
-        const auto name = spec.substr(0, colon);
-        if (name == "reset") {
-            rule_ = Rule::Reset;
-        } else if (name == "step") {
-            rule_ = Rule::Step;
-        } else if (name == "mono") {
-            rule_ = Rule::Monotone;
-        } else {
-            throw std::invalid_argument("Unknown Newton relaxation recovery '" + spec +
-                                        "': use off, reset:K, step:K or mono:K");
-        }
-        const auto count = colon == std::string::npos ? std::string{} : spec.substr(colon + 1);
-        if (count.empty() || !std::ranges::all_of(count, [](const char c) { return c >= '0' && c <= '9'; })
-            || std::stoi(count) < 1) {
-            throw std::invalid_argument("Newton relaxation recovery '" + spec +
-                                        "' needs a number of iterations K >= 1");
-        }
-        iterations_ = std::stoi(count);
-    }
+    explicit NewtonRelaxationRecovery(const std::string& spec);
+
+    /// The rule given by the run-time parameter NewtonRelaxRecovery.
+    static NewtonRelaxationRecovery fromParameters();
+
+    static void registerParameters();
 
     Rule rule() const
     { return rule_; }
@@ -84,37 +69,14 @@ public:
     { quiet_ = 0; }
 
     /// The relaxation for this Newton update, given the one the oscillation
-    /// test left and the residual norms of the iterations so far.
+    /// test left and the residual norms of the iterations so far. A raised
+    /// relaxation is reported to the log when log is true.
     template <class Scalar>
-    Scalar relaxation(const bool oscillating,
-                      const Scalar relaxation,
-                      const Scalar increment,
-                      const std::vector<std::vector<Scalar>>& residualHistory)
-    {
-        if (rule_ == Rule::Off || oscillating || !(relaxation < 1)) {
-            quiet_ = 0;
-            return relaxation;
-        }
-
-        bool quiet = true;
-        if (rule_ == Rule::Monotone) {
-            const std::size_t n = residualHistory.size();
-            quiet = n >= 2 && std::ranges::equal(residualHistory[n - 1], residualHistory[n - 2],
-                                                 std::less_equal<>{});
-        }
-        quiet_ = quiet ? quiet_ + 1 : 0;
-        if (quiet_ < iterations_) {
-            return relaxation;
-        }
-
-        if (rule_ == Rule::Step) {
-            const Scalar raised = relaxation + increment;
-            // 1 itself, not a value a rounding away from it: a relaxation of
-            // exactly 1 leaves the update untouched.
-            return raised < Scalar{1} - Scalar{1e-6} ? raised : Scalar{1};
-        }
-        return Scalar{1};
-    }
+    Scalar relaxation(bool oscillating,
+                      Scalar relaxation,
+                      Scalar increment,
+                      const std::vector<std::vector<Scalar>>& residualHistory,
+                      bool log);
 
 private:
     Rule rule_ = Rule::Off;
