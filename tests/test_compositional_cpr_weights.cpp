@@ -219,7 +219,8 @@ struct TestContext
     IntensiveQuantities<waterEnabled> iq;
     explicit TestContext(const TestSimulator<waterEnabled>& simulator) : simulator_(simulator) {}
     const auto& simulator() const { return simulator_; }
-    void updatePrimaryStencil(int) {}
+    template<class Element>
+    void updatePrimaryStencil(const Element&) {}
     void updatePrimaryIntensiveQuantities(unsigned timeIdx) { iq.update(*this, 0, timeIdx); }
     const auto& primaryVars(unsigned, unsigned) const { return simulator_.primary; }
     const TestProblem& problem() const { return simulator_.problem; }
