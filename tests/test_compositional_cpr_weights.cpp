@@ -435,9 +435,12 @@ void checkKeptStorageDerivatives(double temperature,
         }
     }
 
-    // a changed kept derivative changes the weights: the kept block is read
+    // a changed kept derivative changes the weights: the kept block is read.
+    // (A change in the pressure column only rescales the solution of
+    // B^T w = e_p, which the normalisation of the weights removes; so a
+    // composition column is changed.)
     cachedModel.keepStorage = true;
-    cachedModel.kept[0][pressureIdx] *= 2.0;
+    cachedModel.kept[0][(pressureIdx + 1) % numEq<waterEnabled>] *= 2.0;
     Weights changed(1);
     Opm::Amg::getTrueImpesWeights(pressureIdx, changed, context, cachedModel, cells, false);
     bool differs = false;
