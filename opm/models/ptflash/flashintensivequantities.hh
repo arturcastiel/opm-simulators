@@ -55,6 +55,9 @@
 #include <fmt/format.h>
 
 #include <array>
+#include <atomic>
+#include <cstdio>
+#include <cstring>
 #include <iterator>
 #include <optional>
 #include <string>
@@ -63,6 +66,22 @@
 namespace Opm {
 
 namespace detail {
+
+//! deriv10 measurement (not for merging): with OPM_DERIV10=check, the phase
+//! properties from the flash's kept cache against those from a new cache.
+struct Deriv10CacheCheck
+{
+    std::atomic<long> cells{0};
+    std::atomic<long> mismatches{0};
+    ~Deriv10CacheCheck()
+    {
+        if (cells.load() > 0) {
+            std::fprintf(stderr, "DERIV10CACHECHECK phases %ld mismatches %ld\n",
+                         cells.load(), mismatches.load());
+        }
+    }
+};
+inline Deriv10CacheCheck deriv10CacheCheck;
 
 //! The memory a flash solver keeps of a cell's last flash, if it keeps one.
 template <class FlashSolver, class = void>
@@ -629,6 +648,11 @@ private:
             if (!flashCache) {
                 cache.emplace(eosRegionIdx);
             }
+            static const bool check = Deriv10Probe::check();
+            std::optional<ScalarParameterCache> checkCache;
+            if (check && flashCache) {
+                checkCache.emplace(eosRegionIdx);
+            }
             for (const unsigned phaseIdx : {static_cast<unsigned>(FluidSystem::oilPhaseIdx),
                                             static_cast<unsigned>(FluidSystem::gasPhaseIdx)}) {
                 if (cache) {
@@ -639,6 +663,18 @@ private:
                 typename FluidSystem::PhasePropertySlopes slope;
                 if (!FluidSystem::phasePropertyDerivatives(values, phaseCache, phaseIdx, value, slope)) {
                     return false;
+                }
+                if (checkCache) {
+                    checkCache->updatePhase(values, phaseIdx);
+                    typename FluidSystem::PhasePropertyValues checkValue;
+                    typename FluidSystem::PhasePropertySlopes checkSlope;
+                    const bool given = FluidSystem::phasePropertyDerivatives(values, *checkCache, phaseIdx,
+                                                                             checkValue, checkSlope);
+                    ++detail::deriv10CacheCheck.cells;
+                    if (!given || std::memcmp(&checkValue, &value, sizeof(value)) != 0
+                        || std::memcmp(&checkSlope, &slope, sizeof(slope)) != 0) {
+                        ++detail::deriv10CacheCheck.mismatches;
+                    }
                 }
                 properties.correctedMolarVolume[phaseIdx]
                     = chainRule_(value[FluidSystem::correctedMolarVolumeIdx],
