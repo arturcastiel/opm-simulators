@@ -57,6 +57,8 @@
 #include <opm/models/ptflash/flashparameters.hh>
 #include <opm/models/ptflash/grav9trace.hh>
 #include <cstdio>
+#include <atomic>
+#include <cstdlib>
 
 #include <fmt/format.h>
 
@@ -332,6 +334,8 @@ public:
         // trivial. Otherwise there is no hint: the cache entry of this cell has
         // just been invalidated, so the flash starts from Wilson K-values.
         const Scalar previousL = warmStartFlash ? getValue(fluidState_.L()) : Scalar{-1};
+        hot10PrevL_ = previousL;
+        hot10FirstIteration_ = problem.iterationContext().isFirstGlobalIteration();
         const FlashIntensiveQuantities* hint = previousL > 0 && previousL < 1 ? this : nullptr;
         if (hint) {
             // The flash leaves the K-values it started from in the fluid state, so
@@ -377,6 +381,9 @@ public:
     }
 
 private:
+    Scalar hot10PrevL_{-1};
+    bool hot10FirstIteration_{true};
+
     double hot10Enthalpy_([[maybe_unused]] unsigned phaseIdx) const
     {
         if constexpr (enableEnergy) {
@@ -559,6 +566,24 @@ private:
         paramCache.setPvtRegionIndex(pvtRegionIdx);
         paramCache.updatePhase(fluidState_, FluidSystem::oilPhaseIdx);
         paramCache.updatePhase(fluidState_, FluidSystem::gasPhaseIdx);
+
+        // hot10 diagnosis (HOT10_LABEL set): inside a time step's Newton loop, a single
+        // phase with one equation-of-state root keeps the label of the cell's previous
+        // iterate. With one root both labels have the same molar volume and composition.
+        static const bool hot10Label = std::getenv("HOT10_LABEL") != nullptr;
+        if (hot10Label && !hot10FirstIteration_ && (hot10PrevL_ == 0 || hot10PrevL_ == 1)) {
+            const Scalar Lnow = getValue(fluidState_.L());
+            if ((Lnow == 0 || Lnow == 1) && Lnow != hot10PrevL_
+                && getValue(paramCache.molarVolume(FluidSystem::oilPhaseIdx))
+                    == getValue(paramCache.molarVolume(FluidSystem::gasPhaseIdx))) {
+                fluidState_.setLvalue(Evaluation{hot10PrevL_});
+                static std::atomic<long> holds{0};
+                const long n = ++holds;
+                if (n <= 2000 || grav9::traceOn()) {
+                    std::printf("H10 HOLD cell=%u L=%g kept=%g n=%ld\n", globalIdx, Lnow, hot10PrevL_, n);
+                }
+            }
+        }
 
         // Update saturation
         Evaluation Sw = 0.0;
