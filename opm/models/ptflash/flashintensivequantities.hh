@@ -620,7 +620,10 @@ private:
             using ScalarParameterCache = typename FluidSystem::template ParameterCache<Scalar>;
             const ScalarParameterCache* flashCache = nullptr;
             if constexpr (requires { FlashSolver::lastTwoPhaseCache(values, eosRegionIdx); }) {
-                flashCache = FlashSolver::lastTwoPhaseCache(values, eosRegionIdx);
+                static const bool noReuse = Deriv10Probe::word("noreuse");
+                if (!noReuse) {
+                    flashCache = FlashSolver::lastTwoPhaseCache(values, eosRegionIdx);
+                }
             }
             std::optional<ScalarParameterCache> cache;
             if (!flashCache) {
