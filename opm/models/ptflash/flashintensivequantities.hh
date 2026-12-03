@@ -342,11 +342,19 @@ public:
             }
         }
 
+        // After the first update of a time step, a single phase keeps the label of
+        // the cell's previous iterate where its equation of state has one root.
+        const bool singlePhaseBefore = previousL == 0 || previousL == 1;
+        const Scalar keptLabel =
+            singlePhaseBefore && !problem.iterationContext().isFirstGlobalIteration()
+            ? previousL : Scalar{-1};
+
         ParameterCache paramCache(problem.eosRegionIndex(globalIdx));
         updatePhaseProperties_(problem, priVars, globalIdx, timeIdx, hint,
                                warmStartFlash ? this : nullptr,
                                problem.pvtRegionIndex(globalIdx),
-                               problem.materialLawParams(globalIdx), paramCache, flashSettings);
+                               problem.materialLawParams(globalIdx), paramCache, flashSettings,
+                               keptLabel);
 
         const Scalar rockCompressibility = problem.rockCompressibility(globalIdx);
         updatePorosity_(priVars, timeIdx, problem.porosity(globalIdx, timeIdx), rockCompressibility,
@@ -404,7 +412,8 @@ private:
                                 unsigned pvtRegionIdx,
                                 const MaterialLawParams& materialParams,
                                 ParameterCache& paramCache,
-                                const FlashSettings& flashSettings)
+                                const FlashSettings& flashSettings,
+                                const Scalar keptLabel = -1)
     {
         const unsigned eosRegionIdx = problem.eosRegionIndex(globalIdx);
         const Scalar flashTolerance = flashSettings.tolerance;
@@ -532,6 +541,21 @@ private:
         paramCache.setPvtRegionIndex(pvtRegionIdx);
         paramCache.updatePhase(fluidState_, FluidSystem::oilPhaseIdx);
         paramCache.updatePhase(fluidState_, FluidSystem::gasPhaseIdx);
+
+        // A single phase whose equation of state has one root has the same molar
+        // volume and composition under either label; the label only decides the
+        // phase it flows in. At Li's pseudo-critical temperature the label changes
+        // with steps of round-off size, and with gravity the two labels give
+        // different face fluxes, so that Newton alternates between them. Such a
+        // phase keeps the label it was given (keptLabel, 0 or 1).
+        if (keptLabel == 0 || keptLabel == 1) {
+            const Scalar label = getValue(fluidState_.L());
+            const bool oneRoot = getValue(paramCache.molarVolume(FluidSystem::oilPhaseIdx))
+                == getValue(paramCache.molarVolume(FluidSystem::gasPhaseIdx));
+            if ((label == 0 || label == 1) && label != keptLabel && oneRoot) {
+                fluidState_.setLvalue(Evaluation{keptLabel});
+            }
+        }
 
         // Update saturation
         Evaluation Sw = 0.0;

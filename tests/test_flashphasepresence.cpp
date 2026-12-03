@@ -26,6 +26,7 @@
 #include <opm/material/densead/Math.hpp>
 #include <opm/models/utils/parametersystem.hpp>
 #include <opm/models/ptflash/flashintensivequantities.hh>
+#include <opm/simulators/flow/NewtonIterationContext.hpp>
 
 #include <array>
 
@@ -51,13 +52,16 @@ struct TestFluidSystem
     static double acentricFactor(unsigned, unsigned) { return 0.0; }
     static double criticalTemperature(unsigned, unsigned) { return 300.0; }
     static double criticalPressure(unsigned, unsigned) { return 1.0e6; }
+    //! The vapour root's molar volume; equal to the liquid's: one root
+    static inline double vapourMolarVolume = 1.0;
 
     template<class Eval>
     struct ParameterCache {
         explicit ParameterCache(unsigned) {}
         template<class FluidState>
         void updatePhase(const FluidState&, unsigned) {}
-        Eval molarVolume(unsigned) const { return Eval{1.0}; }
+        Eval molarVolume(unsigned phase) const
+        { return Eval{phase == gasPhaseIdx ? vapourMolarVolume : 1.0}; }
         Eval correctedMolarVolume(unsigned) const { return Eval{1.0}; }
         void setPvtRegionIndex(unsigned pvtRegionIdx) { pvtRegionIdx_ = pvtRegionIdx; }
         unsigned pvtRegionIndex() const { return pvtRegionIdx_; }
@@ -109,6 +113,8 @@ struct TestDiscretization
 {
     template<class Context>
     void update(const Context&, unsigned, unsigned) {}
+    // set by the cell-by-cell update
+    double extrusionFactor_ = 1.0;
 };
 
 struct TestFluxModule
@@ -332,4 +338,88 @@ BOOST_AUTO_TEST_CASE(WaterPropertiesTakeTheCellsPvtRegion)
     iq.update(context, 0, 0);
     BOOST_CHECK_EQUAL(iq.fluidState().density(2).value(), 1100.0);
     BOOST_CHECK_EQUAL(iq.fluidState().density(0).value(), 1000.0);
+}
+
+namespace {
+
+// The cell-by-cell update of the simulator, with the Newton iteration it is in.
+struct CellProblem
+{
+    Opm::NewtonIterationContext context;
+    const Opm::NewtonIterationContext& iterationContext() const { return context; }
+    double extrusionFactor() const { return 1.0; }
+    double temperature(unsigned, unsigned) const { return 300.0; }
+    unsigned eosRegionIndex(unsigned) const { return 0; }
+    unsigned pvtRegionIndex(unsigned) const { return 0; }
+    TestMaterialLaw::Params materialLawParams(unsigned) const { return {}; }
+    double rockCompressibility(unsigned) const { return 0.0; }
+    double porosity(unsigned, unsigned) const { return 0.2; }
+    double rockReferencePressure(unsigned) const { return 5.0e6; }
+    Dune::FieldMatrix<double, 3, 3> intrinsicPermeability(unsigned) const
+    { return Dune::FieldMatrix<double, 3, 3>{1.0}; }
+};
+
+// Two Newton iterates of one cell: the flash labels the single phase gas (L = 0) at the
+// first and liquid (L = 1) at the second, as at Li's pseudo-critical temperature.
+// Returns the label of the second iterate.
+double secondLabel(CellProblem& problem, double firstFlashL)
+{
+    using IQ = IntensiveQuantities<false>;
+    const auto settings = IQ::FlashSettings::fromParameters();
+    TestPrimaryVariables priVars;
+    IQ iq;
+    FixedFlash::liquidFraction = firstFlashL;
+    iq.update(problem, priVars, 0, 0, settings);
+    problem.context.advanceIteration();
+    FixedFlash::liquidFraction = 1.0;
+    iq.update(problem, priVars, 0, 0, settings, /*warmStartFlash=*/true);
+    return iq.fluidState().L().value();
+}
+
+} // namespace
+
+BOOST_AUTO_TEST_CASE(OneRootSinglePhaseKeepsItsLabelInsideTheNewtonLoop)
+{
+    // One root: both labels have the same molar volume and composition.
+    TestFluidSystem<false>::vapourMolarVolume = 1.0;
+    CellProblem problem;
+    using IQ = IntensiveQuantities<false>;
+    const auto settings = IQ::FlashSettings::fromParameters();
+    TestPrimaryVariables priVars;
+    IQ iq;
+
+    FixedFlash::liquidFraction = 0.0;
+    iq.update(problem, priVars, 0, 0, settings);
+    BOOST_CHECK_EQUAL(iq.fluidState().L().value(), 0.0);
+
+    problem.context.advanceIteration();
+    FixedFlash::liquidFraction = 1.0;
+    iq.update(problem, priVars, 0, 0, settings, /*warmStartFlash=*/true);
+    BOOST_CHECK_EQUAL(iq.fluidState().L().value(), 0.0);
+    BOOST_CHECK_EQUAL(iq.fluidState().saturation(0).value(), 0.0);
+    BOOST_CHECK_EQUAL(iq.fluidState().saturation(1).value(), 1.0);
+    BOOST_CHECK_EQUAL(iq.relativePermeability(0).value(), 0.0);
+    BOOST_CHECK_EQUAL(iq.relativePermeability(1).value(), 1.0);
+
+    // The first update of the next time step takes the flash's label.
+    problem.context.resetForNewTimestep();
+    iq.update(problem, priVars, 0, 0, settings, /*warmStartFlash=*/true);
+    BOOST_CHECK_EQUAL(iq.fluidState().L().value(), 1.0);
+    BOOST_CHECK_EQUAL(iq.fluidState().saturation(0).value(), 1.0);
+}
+
+BOOST_AUTO_TEST_CASE(ThreeRootSinglePhaseTakesTheFlashLabel)
+{
+    // With three roots the label chooses the root, so the flash's label stands.
+    TestFluidSystem<false>::vapourMolarVolume = 2.0;
+    CellProblem problem;
+    BOOST_CHECK_EQUAL(secondLabel(problem, 0.0), 1.0);
+    TestFluidSystem<false>::vapourMolarVolume = 1.0;
+}
+
+BOOST_AUTO_TEST_CASE(TwoPhaseIterateLeavesTheLabelToTheFlash)
+{
+    // Only a single phase has a label to keep.
+    CellProblem problem;
+    BOOST_CHECK_EQUAL(secondLabel(problem, 0.4), 1.0);
 }
