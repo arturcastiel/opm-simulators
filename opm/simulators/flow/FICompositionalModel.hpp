@@ -26,10 +26,13 @@
 #ifndef OPM_FI_COMPOSITIONAL_MODEL_HPP
 #define OPM_FI_COMPOSITIONAL_MODEL_HPP
 
+#include <dune/common/fmatrix.hh>
+
 #include <opm/models/ptflash/flashmodel.hh>
 #include <opm/models/utils/alignedallocator.hh>
 #include <opm/models/utils/propertysystem.hh>
 
+#include <cstdint>
 #include <exception>
 #include <mutex>
 #include <vector>
@@ -45,9 +48,16 @@ class FICompositionalModel : public FlashModel<TypeTag>
 {
     using ParentType = FlashModel<TypeTag>;
     using IntensiveQuantities = GetPropType<TypeTag, Properties::IntensiveQuantities>;
+    using Scalar = GetPropType<TypeTag, Properties::Scalar>;
     using Simulator = GetPropType<TypeTag, Properties::Simulator>;
 
+    enum { numEq = getPropValue<TypeTag, Properties::NumEq>() };
+
 public:
+    //! The derivatives of a cell's storage term per unit bulk volume:
+    //! [equation][primary variable].
+    using StorageJacobian = Dune::FieldMatrix<Scalar, numEq, numEq>;
+
     explicit FICompositionalModel(Simulator& simulator)
         : ParentType(simulator)
     {}
@@ -94,7 +104,44 @@ public:
         // the cached flash results belong to the state before the load
         if (!serializer.isSerializing()) {
             hasFlashResults_ = false;
+            ++quantitiesStamp_;
         }
+    }
+
+    /*!
+     * \brief Keep the derivatives of a cell's storage term that the
+     *        linearization computed from the cell's current intensive
+     *        quantities, for the CPR weights of the same linear system.
+     *
+     * Called by the linearizer from its cell loop, one cell per call; the
+     * entries of different cells are independent.
+     */
+    template <class Block>
+    void storeStorageJacobian(unsigned globalIdx, const Block& block) const
+    {
+        if (globalIdx >= storageJacobian_.size()) {
+            return;
+        }
+        auto& kept = storageJacobian_[globalIdx];
+        for (unsigned eqIdx = 0; eqIdx < numEq; ++eqIdx) {
+            for (unsigned pvIdx = 0; pvIdx < numEq; ++pvIdx) {
+                kept.block[eqIdx][pvIdx] = block[eqIdx][pvIdx];
+            }
+        }
+        kept.stamp = quantitiesStamp_;
+    }
+
+    /*!
+     * \brief The storage derivatives that the linearization kept for a cell,
+     *        if they belong to its current intensive quantities; else nullptr.
+     */
+    const StorageJacobian* storageJacobian(unsigned globalIdx) const
+    {
+        if (globalIdx >= storageJacobian_.size()) {
+            return nullptr;
+        }
+        const auto& kept = storageJacobian_[globalIdx];
+        return kept.stamp == quantitiesStamp_ ? &kept.block : nullptr;
     }
 
 private:
@@ -136,11 +183,17 @@ private:
         }
         // as after the update they were kept from
         hasFlashResults_ = true;
+        ++quantitiesStamp_;
     }
 
     // With mayWarmStart, each flash may start from the previous result of its cell.
     void updateIntensiveQuantities_(unsigned timeIdx, bool mayWarmStart) const
     {
+        if (timeIdx == 0) {
+            // the kept storage derivatives belong to the quantities replaced here
+            ++quantitiesStamp_;
+            storageJacobian_.resize(this->numGridDof());
+        }
         if (!this->storeIntensiveQuantities() ||
             timeIdx >= this->cachedIntensiveQuantityHistorySize()) {
             ParentType::invalidateAndUpdateIntensiveQuantities(timeIdx);
@@ -198,6 +251,17 @@ private:
     // the quantities a failed time step restores, if valid
     IntensiveQuantitiesVector keptQuantities_;
     bool keptQuantitiesValid_ = false;
+
+    // A cell's storage derivatives, kept by the linearization, with the stamp
+    // of the cached quantities of time level 0 they were computed from.
+    struct KeptStorageJacobian
+    {
+        StorageJacobian block;
+        std::uint64_t stamp = 0;
+    };
+    mutable std::vector<KeptStorageJacobian> storageJacobian_;
+    // advanced whenever the cached quantities of time level 0 change
+    mutable std::uint64_t quantitiesStamp_ = 1;
 };
 
 } // namespace Opm
