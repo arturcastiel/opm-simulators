@@ -258,6 +258,35 @@ struct TestModel
     const auto& linearizer() const { return linearizer_; }
 };
 
+// A cell of the chunks below for the models with cached quantities.
+struct TestElement
+{
+    struct Geometry { double volume() const { return 100.0; } };
+    Geometry geometry() const { return {}; }
+};
+
+struct TestDofMapper
+{
+    unsigned index(const TestElement&) const { return 0; }
+};
+
+// A model that caches the intensive quantities of its one cell and, if
+// keepStorage, hands the weights the storage derivatives kept for it, as the
+// compositional model keeps those of its linearization.
+template<bool waterEnabled>
+struct TestCachedModel : TestModel<waterEnabled>
+{
+    using StorageJacobian = Dune::FieldMatrix<double, numEq<waterEnabled>, numEq<waterEnabled>>;
+    const IntensiveQuantities<waterEnabled>* cached = nullptr;
+    StorageJacobian kept{};
+    bool keepStorage = false;
+    TestDofMapper dofMapper() const { return {}; }
+    const IntensiveQuantities<waterEnabled>* cachedIntensiveQuantities(unsigned, unsigned) const
+    { return cached; }
+    const StorageJacobian* storageJacobian(unsigned) const
+    { return keepStorage ? &kept : nullptr; }
+};
+
 template<bool waterEnabled>
 void initFluidSystem()
 {
@@ -359,7 +388,73 @@ void checkWeights(double temperature,
     }
 }
 
+// The weights from the storage derivatives a model keeps from its
+// linearization are those computed from the cell's quantities, bit for bit;
+// and the kept derivatives are what the weights read.
+template<bool waterEnabled>
+void checkKeptStorageDerivatives(double temperature,
+                                 const std::array<double, numEq<waterEnabled>>& primaryVariables)
+{
+    using Indices = Opm::FlashIndices<TypeTag<waterEnabled>, 0>;
+    constexpr int pressureIdx = Indices::pressureSwitchIdx;
+    using Weights = Dune::BlockVector<Dune::FieldVector<double, numEq<waterEnabled>>>;
+    TestSimulator<waterEnabled> simulator;
+    simulator.problem.temperature_ = temperature;
+    simulator.primary.values = primaryVariables;
+    TestContext<waterEnabled> context{simulator};
+    context.updatePrimaryIntensiveQuantities(0);
+
+    // the weights from an element context, as without cached quantities
+    TestModel<waterEnabled> model;
+    const std::array<std::array<int, 1>, 1> chunks{{{{0}}}};
+    Weights reference(1);
+    Opm::Amg::getTrueImpesWeights(pressureIdx, reference, context, model, chunks, false);
+
+    // the storage derivatives as the linearization computes and keeps them
+    TestCachedModel<waterEnabled> cachedModel;
+    cachedModel.cached = &context.iq;
+    Dune::FieldVector<Evaluation<waterEnabled>, numEq<waterEnabled>> storage;
+    LocalResidual<waterEnabled>::template computeStorage<Evaluation<waterEnabled>>(storage, context.iq);
+    for (int equation = 0; equation < numEq<waterEnabled>; ++equation) {
+        for (int variable = 0; variable < numEq<waterEnabled>; ++variable) {
+            cachedModel.kept[equation][variable] = storage[equation].derivative(variable);
+        }
+    }
+
+    const std::array<std::array<TestElement, 1>, 1> cells{};
+    for (const bool keepStorage : {false, true}) {
+        BOOST_TEST_CONTEXT("water enabled = " << waterEnabled << ", kept = " << keepStorage) {
+            cachedModel.keepStorage = keepStorage;
+            Weights weights(1);
+            Opm::Amg::getTrueImpesWeights(pressureIdx, weights, context, cachedModel, cells, false);
+            for (int equation = 0; equation < numEq<waterEnabled>; ++equation) {
+                BOOST_CHECK_EQUAL(weights[0][equation], reference[0][equation]);
+            }
+        }
+    }
+
+    // a changed kept derivative changes the weights: the kept block is read
+    cachedModel.keepStorage = true;
+    cachedModel.kept[0][pressureIdx] *= 2.0;
+    Weights changed(1);
+    Opm::Amg::getTrueImpesWeights(pressureIdx, changed, context, cachedModel, cells, false);
+    bool differs = false;
+    for (int equation = 0; equation < numEq<waterEnabled>; ++equation) {
+        differs = differs || changed[0][equation] != reference[0][equation];
+    }
+    BOOST_CHECK(differs);
+}
+
 } // namespace
+
+BOOST_AUTO_TEST_CASE(KeptStorageDerivatives)
+{
+    checkKeptStorageDerivatives<false>(450.0, {1.0e6, 0.001, 0.998});
+    checkKeptStorageDerivatives<false>(300.0, {1.0e7, 0.001, 0.001});
+    checkKeptStorageDerivatives<false>(300.0, {1.0e7, 0.5, 0.3});
+    checkKeptStorageDerivatives<true>(300.0, {1.0e7, 0.5, 0.3, 0.3});
+    checkKeptStorageDerivatives<true>(300.0, {1.0e7, 0.5, 0.3, 1.0});
+}
 
 BOOST_AUTO_TEST_CASE(GasStorage)
 {
