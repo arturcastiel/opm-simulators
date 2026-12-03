@@ -254,6 +254,11 @@ public:
         Parameters::Register<Parameters::FlashPhaseMemory>
             ("Skip the stability test of a single-phase cell whose last test was decisive "
              "and whose state has hardly changed since");
+        Parameters::Register<Parameters::FlashKeepSinglePhaseLabel>
+            ("After the first Newton iteration of a time step, a single phase whose equation "
+             "of state has one root keeps its phase label. Near Li's pseudo-critical "
+             "temperature the label can otherwise alternate between iterations, which with "
+             "gravity changes the face fluxes and keeps Newton from converging");
         if constexpr (enableEnergy) {
             Parameters::Register<Parameters::EnergyPrimaryVariable>
                 ("The energy primary variable: 'temperature', or 'enthalpy' (the molar "

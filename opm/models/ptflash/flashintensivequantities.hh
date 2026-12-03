@@ -187,6 +187,8 @@ public:
         bool phShadow = false;
         //! temperature tolerance of the isenthalpic flash [K]
         Scalar phTemperatureTolerance = 1e-8;
+        //! A one-root single phase keeps its label inside a time step's Newton loop
+        bool keepSinglePhaseLabel = false;
 
         static FlashSettings fromParameters()
         {
@@ -198,6 +200,8 @@ public:
             settings.memory.reuse = settings.memory.predict
                 && Parameters::Get<Parameters::FlashReuseDerivatives>(false);
             settings.memory.phase_memory = Parameters::Get<Parameters::FlashPhaseMemory>(false);
+            settings.keepSinglePhaseLabel
+                = Parameters::Get<Parameters::FlashKeepSinglePhaseLabel>(false);
             if constexpr (enableEnergy) {
                 const std::string variable = Parameters::Get<Parameters::EnergyPrimaryVariable>();
                 if (variable != "temperature" && variable != "enthalpy") {
@@ -342,11 +346,12 @@ public:
             }
         }
 
-        // After the first update of a time step, a single phase keeps the label of
-        // the cell's previous iterate where its equation of state has one root.
+        // With keepSinglePhaseLabel, after the first update of a time step, a single
+        // phase keeps the label of the cell's previous iterate where its equation of
+        // state has one root.
         const bool singlePhaseBefore = previousL == 0 || previousL == 1;
-        const Scalar keptLabel =
-            singlePhaseBefore && !problem.iterationContext().isFirstGlobalIteration()
+        const Scalar keptLabel = flashSettings.keepSinglePhaseLabel && singlePhaseBefore
+                && !problem.iterationContext().isFirstGlobalIteration()
             ? previousL : Scalar{-1};
 
         ParameterCache paramCache(problem.eosRegionIndex(globalIdx));

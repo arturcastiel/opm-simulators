@@ -51,6 +51,10 @@ struct FlashReuseDerivatives { static constexpr bool value = false; };
 //! and whose state has hardly changed since
 struct FlashPhaseMemory { static constexpr bool value = false; };
 
+//! After the first update of a time step, a single phase whose equation of state
+//! has one root keeps the phase label of the cell's previous Newton iterate
+struct FlashKeepSinglePhaseLabel { static constexpr bool value = false; };
+
 //! With the energy equation: the energy primary variable, "temperature" [K]
 //! or "enthalpy" (the molar enthalpy of the hydrocarbon mixture [J/mol], whose
 //! temperature an isenthalpic flash finds)

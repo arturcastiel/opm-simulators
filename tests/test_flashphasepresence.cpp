@@ -362,10 +362,11 @@ struct CellProblem
 // Two Newton iterates of one cell: the flash labels the single phase gas (L = 0) at the
 // first and liquid (L = 1) at the second, as at Li's pseudo-critical temperature.
 // Returns the label of the second iterate.
-double secondLabel(CellProblem& problem, double firstFlashL)
+double secondLabel(CellProblem& problem, double firstFlashL, bool keepLabel = true)
 {
     using IQ = IntensiveQuantities<false>;
-    const auto settings = IQ::FlashSettings::fromParameters();
+    auto settings = IQ::FlashSettings::fromParameters();
+    settings.keepSinglePhaseLabel = keepLabel;
     TestPrimaryVariables priVars;
     IQ iq;
     FixedFlash::liquidFraction = firstFlashL;
@@ -384,7 +385,8 @@ BOOST_AUTO_TEST_CASE(OneRootSinglePhaseKeepsItsLabelInsideTheNewtonLoop)
     TestFluidSystem<false>::vapourMolarVolume = 1.0;
     CellProblem problem;
     using IQ = IntensiveQuantities<false>;
-    const auto settings = IQ::FlashSettings::fromParameters();
+    auto settings = IQ::FlashSettings::fromParameters();
+    settings.keepSinglePhaseLabel = true;
     TestPrimaryVariables priVars;
     IQ iq;
 
@@ -422,4 +424,13 @@ BOOST_AUTO_TEST_CASE(TwoPhaseIterateLeavesTheLabelToTheFlash)
     // Only a single phase has a label to keep.
     CellProblem problem;
     BOOST_CHECK_EQUAL(secondLabel(problem, 0.4), 1.0);
+}
+
+BOOST_AUTO_TEST_CASE(WithoutTheSwitchTheLabelFollowsTheFlash)
+{
+    // --flash-keep-single-phase-label is off by default.
+    TestFluidSystem<false>::vapourMolarVolume = 1.0;
+    CellProblem problem;
+    BOOST_CHECK(!IntensiveQuantities<false>::FlashSettings::fromParameters().keepSinglePhaseLabel);
+    BOOST_CHECK_EQUAL(secondLabel(problem, 0.0, /*keepLabel=*/false), 1.0);
 }
