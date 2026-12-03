@@ -338,6 +338,10 @@ protected:
     //! threads; computes the levels on first use.
     bool useLevels_();
 
+    //! \brief Sets up lower_, upper_ and inv_ for the structure of A and the
+    //! position of each row in them (lowerPos_, upperPos_).
+    void setUpCRS_();
+
     //! \brief The ILU0 decomposition of the matrix.
     std::unique_ptr<Matrix> ILU_;
     CRS lower_;
@@ -371,6 +375,11 @@ protected:
     std::vector<size_type> upperLevelRows_;
     //! \brief -1: not decided yet, 0: serial loops, 1: levels.
     int levels_ = -1;
+    //! \brief For an ILU(0) without reordering or modification, which is
+    //! factorised straight in lower_, upper_ and inv_: the position of row i
+    //! in lower_ and in upper_ and inv_.
+    std::vector<size_type> lowerPos_;
+    std::vector<size_type> upperPos_;
 };
 
 } // end namespace Opm
