@@ -257,6 +257,118 @@ void convertToCRSLevels(const M& A, CRS& lower, CRS& upper, InvVector& inv,
   }
 }
 
+//! \brief The ILU(0) decomposition of A computed straight in the CRS arrays
+//! that convertToCRS or convertToCRSLevels has set up for A's structure.
+//!
+//! A's values are copied into lower, upper and inv, and the rows below
+//! interiorSize are factorised with the block operations of
+//! Dune::ILU::blockILU0Decomposition (ghost_last_bilu0_decomposition when
+//! interiorSize < A.N()) in the same order, so the factors are the same bits
+//! as those of the decomposition of a copy of A converted afterwards. Row i
+//! sits at position lowerPos[i] of lower and at upperPos[i] of upper and inv;
+//! lower holds a row's columns ascending, upper descending. The rows below
+//! interiorSize have a diagonal entry.
+template<class M, class CRS, class InvVector, class Positions>
+void bilu0DecompositionCRS(const M& A, CRS& lower, CRS& upper, InvVector& inv,
+                           const Positions& lowerPos, const Positions& upperPos,
+                           const std::size_t interiorSize)
+{
+  OPM_TIMEBLOCK(bilu0DecompositionCRS);
+  using size_type = typename M :: size_type;
+  using block = typename M :: block_type;
+  const size_type n = A.N();
+  assert(interiorSize <= n);
+
+  for (auto i = A.begin(); i != A.end(); ++i) {
+    const size_type iIndex = i.index();
+    size_type l = lower.rows_[lowerPos[iIndex]];
+    size_type u = upper.rows_[upperPos[iIndex] + 1];
+    for (auto j = (*i).begin(); j != (*i).end(); ++j) {
+      if (j.index() < iIndex) {
+        lower.values_[l++] = *j;
+      }
+      else if (j.index() == iIndex) {
+        inv[upperPos[iIndex]] = *j;
+      }
+      else {
+        upper.values_[--u] = *j;
+      }
+    }
+  }
+
+  for (size_type i = 0; i < interiorSize; ++i) {
+    const size_type ui = upperPos[i];
+    const size_type ijEnd = lower.rows_[lowerPos[i] + 1];
+    // eliminate entries left of the diagonal; store the L factor
+    for (size_type ij = lower.rows_[lowerPos[i]]; ij < ijEnd; ++ij) {
+      // L_ij = A_ij A_jj^-1: inv holds the inverses of the rows before i
+      const size_type uj = upperPos[lower.cols_[ij]];
+      lower.values_[ij].rightmultiply(inv[uj]);
+
+      // A_ik -= L_ij A_jk for the columns k right of j in both rows. Row j's
+      // columns ascend from the end of its upper row; row i's from ij + 1 in
+      // lower, then the diagonal, then from the end of its upper row.
+      size_type jk = upper.rows_[uj + 1];
+      const size_type jkEnd = upper.rows_[uj];
+      const auto modify = [&](block& ik)
+      {
+        block B(upper.values_[jk - 1]);
+        B.leftmultiply(lower.values_[ij]);
+        ik -= B;
+      };
+      size_type ik = ij + 1;
+      while (ik != ijEnd && jk != jkEnd) {
+        if (lower.cols_[ik] == upper.cols_[jk - 1]) {
+          modify(lower.values_[ik]);
+          ++ik; --jk;
+        }
+        else if (lower.cols_[ik] < upper.cols_[jk - 1]) {
+          ++ik;
+        }
+        else {
+          --jk;
+        }
+      }
+      if (ik == ijEnd) {
+        while (jk != jkEnd && upper.cols_[jk - 1] < i) {
+          --jk;
+        }
+        if (jk != jkEnd && upper.cols_[jk - 1] == i) {
+          modify(inv[ui]);
+          --jk;
+        }
+        size_type uk = upper.rows_[ui + 1];
+        const size_type ukEnd = upper.rows_[ui];
+        while (uk != ukEnd && jk != jkEnd) {
+          if (upper.cols_[uk - 1] == upper.cols_[jk - 1]) {
+            modify(upper.values_[uk - 1]);
+            --uk; --jk;
+          }
+          else if (upper.cols_[uk - 1] < upper.cols_[jk - 1]) {
+            --uk;
+          }
+          else {
+            --jk;
+          }
+        }
+      }
+    }
+
+    // invert the pivot and store it in inv
+    try {
+      inv[ui].invert();
+    }
+    catch (Dune::FMatrixError & e) {
+      if (interiorSize == n) {
+        DUNE_THROW(Dune::MatrixBlockError, "ILU failed to invert matrix block A["
+                   << i << "][" << i << "]" << e.what();
+                   th__ex.r=i; th__ex.c=i;);
+      }
+      DUNE_THROW(Dune::ISTLError,"ILU failed to invert matrix block");
+    }
+  }
+}
+
 template <class PI>
 size_t set_interiorSize( [[maybe_unused]] size_t N, size_t interiorSize, [[maybe_unused]] const PI& comm)
 {
@@ -599,10 +711,27 @@ update()
             }
     }
 
+    const bool decompositionInCRS = iluIteration_ == 0 && ordering_.empty()
+        && milu_ == MILU_VARIANT::ILU;
     try
     {
         OPM_TIMEBLOCK(iluDecomposition);
-        if (iluIteration_ == 0) {
+        if (decompositionInCRS) {
+
+            if (comm_) {
+                interiorSize_ = detail::set_interiorSize(A_->N(), interiorSize_, *comm_);
+                assert(interiorSize_ <= A_->N());
+            }
+
+            // create ILU-0 decomposition straight in the CRS arrays, which are
+            // set up once for the structure of A
+            if (lowerPos_.size() != A_->N()) {
+                setUpCRS_();
+            }
+            detail::bilu0DecompositionCRS(*A_, lower_, upper_, inv_,
+                                          lowerPos_, upperPos_, interiorSize_);
+        }
+        else if (iluIteration_ == 0) {
 
             if (comm_) {
                 interiorSize_ = detail::set_interiorSize(A_->N(), interiorSize_, *comm_);
@@ -722,10 +851,40 @@ update()
     }
 
     // store ILU in simple CRS format
+    if (decompositionInCRS) {
+        return;
+    }
     if (useLevels_()) {
         detail::convertToCRSLevels(*ILU_, lower_, upper_, inv_, lowerLevelRows_, upperLevelRows_);
     } else {
         detail::convertToCRS(*ILU_, lower_, upper_, inv_);
+    }
+}
+
+template<class Matrix, class Domain, class Range, class ParallelInfoT>
+void ParallelOverlappingILU0<Matrix,Domain,Range,ParallelInfoT>::
+setUpCRS_()
+{
+    const size_type n = A_->N();
+    for (size_type i = 0; i < interiorSize_; ++i) {
+        if ((*A_)[i].find(i) == (*A_)[i].end()) {
+            DUNE_THROW(Dune::ISTLError, "diagonal entry missing");
+        }
+    }
+    lowerPos_.resize(n);
+    upperPos_.resize(n);
+    if (useLevels_()) {
+        detail::convertToCRSLevels(*A_, lower_, upper_, inv_, lowerLevelRows_, upperLevelRows_);
+        for (size_type p = 0; p < n; ++p) {
+            lowerPos_[lowerLevelRows_[p]] = p;
+            upperPos_[upperLevelRows_[p]] = p;
+        }
+    } else {
+        detail::convertToCRS(*A_, lower_, upper_, inv_);
+        for (size_type i = 0; i < n; ++i) {
+            lowerPos_[i] = i;
+            upperPos_[i] = n - 1 - i;
+        }
     }
 }
 
@@ -740,12 +899,12 @@ useLevels_()
 #ifdef _OPENMP
     // Serial ILU(0) without reordering on more than one thread, and enough
     // rows per level to share them out.
-    const size_type n = ILU_ ? ILU_->N() : 0;
+    const size_type n = A_->N();
     if (omp_get_max_threads() < 2 || comm_ != nullptr || iluIteration_ != 0 || !ordering_.empty()
         || milu_ != MILU_VARIANT::ILU || interiorSize_ != n || n < 4096) {
         return false;
     }
-    const auto& A = *ILU_;
+    const auto& A = *A_;
     constexpr size_type minRowsPerLevel = 128;
     // group rows by level; rows of a level keep the order of the serial loop
     auto group = [n](const std::vector<size_type>& level, size_type numLevels, bool ascending,
