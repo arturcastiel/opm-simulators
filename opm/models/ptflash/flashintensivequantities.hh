@@ -601,7 +601,6 @@ private:
             }
             ScalarFluidState values;
             values.setTemperature(getValue(temperature));
-            typename FluidSystem::template ParameterCache<Scalar> cache(eosRegionIdx);
             for (const unsigned phaseIdx : {static_cast<unsigned>(FluidSystem::oilPhaseIdx),
                                             static_cast<unsigned>(FluidSystem::gasPhaseIdx)}) {
                 values.setPressure(phaseIdx, getValue(fluidState_.pressure(phaseIdx)));
@@ -609,10 +608,28 @@ private:
                     values.setMoleFraction(phaseIdx, compIdx,
                                            getValue(fluidState_.moleFraction(phaseIdx, compIdx)));
                 }
-                cache.updatePhase(values, phaseIdx);
+            }
+            // A two-phase flash ends with a cache updated for both phases at
+            // exactly this state, the cache updated below: it is taken where
+            // the flash solver keeps it.
+            using ScalarParameterCache = typename FluidSystem::template ParameterCache<Scalar>;
+            const ScalarParameterCache* flashCache = nullptr;
+            if constexpr (requires { FlashSolver::lastTwoPhaseCache(values, eosRegionIdx); }) {
+                flashCache = FlashSolver::lastTwoPhaseCache(values, eosRegionIdx);
+            }
+            std::optional<ScalarParameterCache> cache;
+            if (!flashCache) {
+                cache.emplace(eosRegionIdx);
+            }
+            for (const unsigned phaseIdx : {static_cast<unsigned>(FluidSystem::oilPhaseIdx),
+                                            static_cast<unsigned>(FluidSystem::gasPhaseIdx)}) {
+                if (cache) {
+                    cache->updatePhase(values, phaseIdx);
+                }
+                const ScalarParameterCache& phaseCache = cache ? *cache : *flashCache;
                 typename FluidSystem::PhasePropertyValues value;
                 typename FluidSystem::PhasePropertySlopes slope;
-                if (!FluidSystem::phasePropertyDerivatives(values, cache, phaseIdx, value, slope)) {
+                if (!FluidSystem::phasePropertyDerivatives(values, phaseCache, phaseIdx, value, slope)) {
                     return false;
                 }
                 properties.correctedMolarVolume[phaseIdx]
