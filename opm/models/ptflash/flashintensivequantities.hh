@@ -212,7 +212,8 @@ public:
             hint = elemCtx.thermodynamicHint(dofIdx, 1);
         }
 
-        ParameterCache paramCache(problem.eosRegionIndex(globalIdx));
+        // the energy and diffusion modules below read the parameter cache
+        std::optional<ParameterCache> paramCache(std::in_place, problem.eosRegionIndex(globalIdx));
         updatePhaseProperties_(problem, priVars, globalIdx, timeIdx,
                                hint, hint, problem.pvtRegionIndex(elemCtx, dofIdx, timeIdx),
                                problem.materialLawParams(elemCtx, dofIdx, timeIdx), paramCache,
@@ -231,10 +232,10 @@ public:
         FluxIntensiveQuantities::update_(elemCtx, dofIdx, timeIdx);
 
         // energy related quantities
-        EnergyIntensiveQuantities::update_(fluidState_, paramCache, elemCtx, dofIdx, timeIdx);
+        EnergyIntensiveQuantities::update_(fluidState_, *paramCache, elemCtx, dofIdx, timeIdx);
 
         // update the diffusion specific quantities of the intensive quantities
-        DiffusionIntensiveQuantities::update_(fluidState_, paramCache, elemCtx, dofIdx, timeIdx);
+        DiffusionIntensiveQuantities::update_(fluidState_, *paramCache, elemCtx, dofIdx, timeIdx);
     }
 
     /*!
@@ -288,7 +289,8 @@ public:
             }
         }
 
-        ParameterCache paramCache(problem.eosRegionIndex(globalIdx));
+        // set up by updatePhaseProperties_() where it is read
+        std::optional<ParameterCache> paramCache;
         updatePhaseProperties_(problem, priVars, globalIdx, timeIdx, hint,
                                warmStartFlash ? this : nullptr,
                                problem.pvtRegionIndex(globalIdx),
@@ -313,7 +315,7 @@ private:
                                 const FlashIntensiveQuantities* lastFlash,
                                 unsigned pvtRegionIdx,
                                 const MaterialLawParams& materialParams,
-                                ParameterCache& paramCache,
+                                std::optional<ParameterCache>& paramCache,
                                 const FlashSettings& flashSettings,
                                 const FluidState* lastAnswer = nullptr)
     {
@@ -437,7 +439,19 @@ private:
 
         // Update phases
         // the water properties of the cell's PVT region
-        paramCache.setPvtRegionIndex(pvtRegionIdx);
+        if (paramCache) {
+            paramCache->setPvtRegionIndex(pvtRegionIdx);
+        }
+        // The parameter cache with derivatives is read only where the fluid
+        // system's generated properties do not apply and for the water phase,
+        // so it is set up on first use.
+        const auto cache = [&]() -> ParameterCache& {
+            if (!paramCache) {
+                paramCache.emplace(eosRegionIdx);
+                paramCache->setPvtRegionIndex(pvtRegionIdx);
+            }
+            return *paramCache;
+        };
         // The translated molar volumes, compressibility factors, densities and
         // viscosities of the oil and the gas phase: from the fluid system's
         // generated derivatives where it gives them, assembled with the
@@ -445,9 +459,9 @@ private:
         // with automatic differentiation through the parameter cache.
         HydrocarbonProperties properties;
         if (!generatedProperties_(eosRegionIdx, properties)) {
-            paramCache.updatePhase(fluidState_, FluidSystem::oilPhaseIdx);
-            paramCache.updatePhase(fluidState_, FluidSystem::gasPhaseIdx);
-            automaticProperties_(paramCache, properties);
+            cache().updatePhase(fluidState_, FluidSystem::oilPhaseIdx);
+            cache().updatePhase(fluidState_, FluidSystem::gasPhaseIdx);
+            automaticProperties_(cache(), properties);
         }
 
         // Update saturation
@@ -520,7 +534,7 @@ private:
                 || phaseIdx == static_cast<unsigned>(FluidSystem::gasPhaseIdx);
             const Evaluation mu = hydrocarbon
                 ? properties.viscosity[phaseIdx]
-                : FluidSystem::viscosity(fluidState_, paramCache, phaseIdx);
+                : FluidSystem::viscosity(fluidState_, cache(), phaseIdx);
 
             fluidState_.setViscosity(phaseIdx, mu);
 
@@ -529,7 +543,7 @@ private:
 
             const Evaluation rho = hydrocarbon
                 ? properties.density[phaseIdx]
-                : FluidSystem::density(fluidState_, paramCache, phaseIdx);
+                : FluidSystem::density(fluidState_, cache(), phaseIdx);
             fluidState_.setDensity(phaseIdx, rho);
         }
 
