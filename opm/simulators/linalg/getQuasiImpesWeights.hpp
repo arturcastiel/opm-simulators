@@ -20,6 +20,7 @@
 #ifndef OPM_GET_QUASI_IMPES_WEIGHTS_HEADER_INCLUDED
 #define OPM_GET_QUASI_IMPES_WEIGHTS_HEADER_INCLUDED
 
+#include <opm/simulators/flow/Deriv10Probe.hpp>
 #include <dune/common/exceptions.hh>
 #include <dune/common/fvector.hh>
 
@@ -240,9 +241,14 @@ namespace Amg
                                 kept = true;
                             }
                         }
-                        if (!kept) {
+                        if (!kept || Deriv10Probe::check()) {
                             model.localLinearizer(thread_id).localResidual().template
                                 computeStorage<Evaluation>(storage, *intQuants);
+                        }
+                        if constexpr (detail::storageJacobianFromLinearization<Model>) {
+                            if (Deriv10Probe::check()) {
+                                Deriv10Probe::compare(model.storageJacobian(index), storage, numEq);
+                            }
                         }
                         const auto extrusionFactor = intQuants->extrusionFactor();
                         const auto scvVolume = elem.geometry().volume() * extrusionFactor;

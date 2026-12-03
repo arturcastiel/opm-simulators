@@ -50,6 +50,8 @@
 #include <opm/models/ptflash/flashindices.hh>
 #include <opm/models/ptflash/flashparameters.hh>
 
+#include <opm/simulators/flow/Deriv10Probe.hpp>
+
 #include <fmt/format.h>
 
 #include <array>
@@ -291,6 +293,9 @@ public:
 
         // set up by updatePhaseProperties_() where it is read
         std::optional<ParameterCache> paramCache;
+        if (Deriv10Probe::eagerCache()) {
+            paramCache.emplace(problem.eosRegionIndex(globalIdx));
+        }
         updatePhaseProperties_(problem, priVars, globalIdx, timeIdx, hint,
                                warmStartFlash ? this : nullptr,
                                problem.pvtRegionIndex(globalIdx),

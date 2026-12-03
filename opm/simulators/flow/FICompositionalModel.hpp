@@ -31,6 +31,7 @@
 #include <opm/models/ptflash/flashmodel.hh>
 #include <opm/models/utils/alignedallocator.hh>
 #include <opm/models/utils/propertysystem.hh>
+#include <opm/simulators/flow/Deriv10Probe.hpp>
 
 #include <cstdint>
 #include <exception>
@@ -119,7 +120,7 @@ public:
     template <class Block>
     void storeStorageJacobian(unsigned globalIdx, const Block& block) const
     {
-        if (globalIdx >= storageJacobian_.size()) {
+        if (globalIdx >= storageJacobian_.size() || Deriv10Probe::noStore()) {
             return;
         }
         auto& kept = storageJacobian_[globalIdx];
@@ -137,7 +138,7 @@ public:
      */
     const StorageJacobian* storageJacobian(unsigned globalIdx) const
     {
-        if (globalIdx >= storageJacobian_.size()) {
+        if (globalIdx >= storageJacobian_.size() || Deriv10Probe::noStore()) {
             return nullptr;
         }
         const auto& kept = storageJacobian_[globalIdx];
