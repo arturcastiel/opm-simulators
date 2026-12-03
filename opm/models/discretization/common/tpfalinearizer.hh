@@ -54,6 +54,7 @@
 #include <opm/material/fluidsystems/BlackOilFluidSystem.hpp>
 #include <opm/material/fluidsystems/BlackOilFluidSystemNonStatic.hpp>
 
+#include <algorithm>
 #include <cassert>
 #include <cstddef>
 #include <exception>
@@ -279,14 +280,21 @@ public:
         }
 
         // Called here because it is no longer called from linearize_().
+        // Over the whole domain the cell loop writes the residual and the
+        // matrix blocks first where it can, so only the other blocks are zeroed.
+        const bool cellLoopAssigns = !problem_().iterationContext().inLocalSolve()
+            && cellLoopAssigns_ && domain.cells.size() == fullDomain_.cells.size();
         if (problem_().iterationContext().inLocalSolve()) {
             resetSystem_(domain);
+        }
+        else if (cellLoopAssigns) {
+            resetBlocksNotAssigned_();
         }
         else {
             resetSystem_();
         }
 
-        linearize_(domain);
+        linearize_(domain, cellLoopAssigns);
     }
 
     void finalize()
@@ -618,6 +626,30 @@ private:
             }
         }
 
+        // A linearization of the whole domain on the CPU writes the diagonal
+        // block and the residual of each cell first, and the block of each face
+        // of the cell in the neighbour's row; that block is written once unless
+        // a cell lists a neighbour twice. Then only the other blocks of the
+        // pattern (couplings of the auxiliary modules) need zeroing.
+        if constexpr (!runAssemblyOnGpu) {
+            std::vector<const MatrixBlockCPU*> faceBlocks;
+            for (unsigned globI = 0; globI < numCells; globI++) {
+                for (const auto& nbInfo : neighborInfo_[globI]) {
+                    faceBlocks.push_back(nbInfo.matBlockAddress);
+                }
+            }
+            std::sort(faceBlocks.begin(), faceBlocks.end());
+            cellLoopAssigns_ = std::adjacent_find(faceBlocks.begin(), faceBlocks.end()) == faceBlocks.end();
+            for (unsigned row = 0; cellLoopAssigns_ && row < sparsityPattern.size(); ++row) {
+                for (const unsigned col : sparsityPattern[row]) {
+                    MatrixBlockCPU* block = jacobian_->blockAddress(row, col);
+                    if (col != row && !std::binary_search(faceBlocks.begin(), faceBlocks.end(), block)) {
+                        blocksNotAssigned_.push_back(block);
+                    }
+                }
+            }
+        }
+
         // The helper allocates GPU storage only when RunAssemblyOnGpu is true.
         // CPU assembly can call this unconditionally without GPU support.
         gpuLinearizer_.createMatrix(*jacobian_);
@@ -635,6 +667,15 @@ private:
         jacobian_->clear();
 
         // No-op unless RunAssemblyOnGpu requests a GPU matrix.
+        gpuLinearizer_.resetSystem();
+    }
+
+    // zero the matrix blocks the cell loop does not write first
+    void resetBlocksNotAssigned_()
+    {
+        for (MatrixBlockCPU* block : blocksNotAssigned_) {
+            *block = 0.0;
+        }
         gpuLinearizer_.resetSystem();
     }
 
@@ -865,7 +906,7 @@ public:
 
 private:
     template <class SubDomainType>
-    void linearize_(const SubDomainType& domain)
+    void linearize_(const SubDomainType& domain, const bool cellLoopAssigns)
     {
         constexpr bool run_assembly_on_gpu = getPropValue<TypeTag, Properties::RunAssemblyOnGpu>();
         // Returns false without accessing a GPU when RunAssemblyOnGpu is false.
@@ -899,7 +940,8 @@ private:
                 residual_,
                 model_(),
                 dt,
-                problem_());
+                problem_(),
+                cellLoopAssigns);
 
             linearize_bc<IntensiveQuantities, Model, LocalResidual>(
                 diagMatAddress_, residual_, boundaryInfo_);
@@ -930,8 +972,26 @@ private:
                                            ResidualType& residual,
                                            const ModelClass& model,
                                            Scalar dt,
-                                           const ProblemT& problem)
+                                           const ProblemT& problem,
+                                           const bool cellLoopAssigns)
     {
+        if (cellLoopAssigns) {
+#ifdef _OPENMP
+#pragma omp parallel for
+#endif
+            for (unsigned ii = 0; ii < numCells; ++ii) {
+                linearize_cell<false, LocalResidual, true>(ii,
+                                                           domain,
+                                                           neighborInfo,
+                                                           diagMatAddress,
+                                                           residual,
+                                                           model,
+                                                           velocityInfo_,
+                                                           dt,
+                                                           problem);
+            }
+            return;
+        }
 #ifdef _OPENMP
 #pragma omp parallel for
 #endif
@@ -987,8 +1047,13 @@ private:
     }
 
 public:
+    // With firstWrite, the cell's diagonal block and residual and the blocks
+    // of its faces in the neighbours' rows are written here first: they are
+    // not zeroed before. A face block takes 0 - bMat, the bits of
+    // 0 + (-1 * bMat) for every bMat, signed zeros included.
     template <bool useGPU,
               class LocalResidualT,
+              bool firstWrite = false,
               class ProblemType,
               class VelocityInfoType,
               class ModelClass,
@@ -1016,6 +1081,10 @@ public:
         ADVectorBlock adres(0.0);
         ADVectorBlock darcyFlux(0.0);
         const auto& intQuantsIn = model.intensiveQuantities(globI, /*timeIdx*/ 0);
+        if constexpr (firstWrite) {
+            residual[globI] = 0.0;
+            *diagMatAddress[globI] = 0.0;
+        }
 
         // Flux term.
         {
@@ -1060,9 +1129,14 @@ public:
                 residual[globI] += res;
                 // SparseAdapter syntax:  jacobian_->addToBlock(globI, globI, bMat);
                 *diagMatAddress[globI] += bMat;
-                bMat *= -1.0;
-                // SparseAdapter syntax: jacobian_->addToBlock(globJ, globI, bMat);
-                *nbInfo.matBlockAddress += bMat;
+                if constexpr (firstWrite) {
+                    *nbInfo.matBlockAddress = 0.0;
+                    *nbInfo.matBlockAddress -= bMat;
+                } else {
+                    bMat *= -1.0;
+                    // SparseAdapter syntax: jacobian_->addToBlock(globJ, globI, bMat);
+                    *nbInfo.matBlockAddress += bMat;
+                }
                 ++loc;
             }
         }
@@ -1225,6 +1299,12 @@ private:
     std::vector<BoundaryInfoCPU> boundaryInfo_;
 
     bool separateSparseSourceTerms_ = false;
+
+    // Whether the cell loop over the whole domain writes the residual and the
+    // matrix blocks first but those in blocksNotAssigned_ (set up with the
+    // matrix).
+    bool cellLoopAssigns_ = false;
+    std::vector<MatrixBlockCPU*> blocksNotAssigned_ {};
 
     FullDomain<> fullDomain_;
 
