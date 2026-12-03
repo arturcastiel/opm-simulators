@@ -298,14 +298,22 @@ initWellState(const unsigned report_step)
 
     auto elemCtx = ElementContext { this->simulator_ };
     const auto& gridView = this->simulator_.vanguard().gridView();
+    const auto& model = this->simulator_.model();
 
     OPM_BEGIN_PARALLEL_TRY_CATCH();
     for (const auto& elem : elements(gridView, Dune::Partitions::interior)) {
         elemCtx.updatePrimaryStencil(elem);
-        elemCtx.updatePrimaryIntensiveQuantities(/*timeIdx=*/0);
-
         const auto ix = elemCtx.globalSpaceIndex(/*spaceIdx=*/0, /*timeIdx=*/0);
-        const auto& fs = elemCtx.intensiveQuantities(/*spaceIdx=*/0, /*timeIdx=*/0).fluidState();
+
+        // The cell's cached quantities where they are current, as the element
+        // context would copy them; otherwise the context updates them.
+        const auto* cachedIntQuants = model.cachedIntensiveQuantities(ix, /*timeIdx=*/0);
+        if (!cachedIntQuants) {
+            elemCtx.updatePrimaryIntensiveQuantities(/*timeIdx=*/0);
+        }
+        const auto& fs = (cachedIntQuants ? *cachedIntQuants
+                                          : elemCtx.intensiveQuantities(/*spaceIdx=*/0, /*timeIdx=*/0))
+                             .fluidState();
 
         cell_pressure[ix] = fs.pressure(pressIx).value();
         cell_temperatures[ix] = fs.temperature(0).value();
