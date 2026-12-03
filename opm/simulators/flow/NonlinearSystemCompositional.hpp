@@ -24,6 +24,7 @@
 #include <dune/istl/bvector.hh>
 
 #include <opm/simulators/flow/BlackoilModelParameters.hpp>
+#include <opm/simulators/flow/NewtonRelaxationRecovery.hpp>
 #include <opm/simulators/flow/NonlinearSystem.hpp>
 
 #include <opm/simulators/timestepping/ConvergenceReport.hpp>
@@ -36,6 +37,14 @@
 
 #include <filesystem>
 #include <vector>
+
+namespace Opm::Parameters {
+
+// Whether the Newton relaxation lowered by the update stabilization recovers
+// within a time step: off, reset:K, step:K or mono:K (NewtonRelaxationRecovery).
+struct NewtonRelaxRecovery { static constexpr auto value = "off"; };
+
+} // namespace Opm::Parameters
 
 namespace Opm {
 
@@ -62,6 +71,8 @@ public:
                                  const ModelParameters& param,
                                  CompWellModel<TypeTag>& wellModel,
                                  bool terminalOutput);
+
+    static void registerParameters();
 
     SimulatorReportSingle prepareStep(const SimulatorTimerInterface& timer);
 
@@ -115,6 +126,7 @@ private:
     std::vector<Scalar> reservoirResidualMetrics() const;
 
     double linear_solve_setup_time_ = 0.0;
+    NewtonRelaxationRecovery relax_recovery_;
 };
 
 } // namespace Opm

@@ -538,6 +538,7 @@ list (APPEND TEST_SOURCE_FILES
   tests/test_milu.cpp
   tests/test_multmatrixtransposed.cpp
   tests/test_networkpressure.cpp
+  tests/test_newton_relax_recovery.cpp
   tests/test_nonnc.cpp
   tests/test_norne_pvt.cpp
   tests/test_OilSatfuncConsistencyChecks.cpp
@@ -1172,6 +1173,7 @@ list (APPEND PUBLIC_HEADER_FILES
   opm/simulators/flow/MixingRateControls.hpp
   opm/simulators/flow/NewTranFluxModule.hpp
   opm/simulators/flow/NewtonIterationContext.hpp
+  opm/simulators/flow/NewtonRelaxationRecovery.hpp
   opm/simulators/flow/NlddReporting.hpp
   opm/simulators/flow/NonlinearSolver.hpp
   opm/simulators/flow/NumericalAquiferEquilibrationCheck.hpp

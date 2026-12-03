@@ -49,6 +49,7 @@ NonlinearSystemCompositional(Simulator& simulator,
                              CompWellModel<TypeTag>& wellModel,
                              const bool terminalOutput)
     : ParentType(simulator, param, wellModel, terminalOutput)
+    , relax_recovery_(Parameters::Get<Parameters::NewtonRelaxRecovery>())
 {
     if (Parameters::linearSolverAcceleratorTypeFromCLI() != Parameters::LinearSolverAcceleratorType::CPU
         || Parameters::Get<Parameters::AcceleratorMode>() != "none") {
@@ -58,6 +59,20 @@ NonlinearSystemCompositional(Simulator& simulator,
     }
 
     this->convergence_reports_.reserve(64);
+}
+
+template <class TypeTag>
+void
+NonlinearSystemCompositional<TypeTag>::
+registerParameters()
+{
+    Parameters::Register<Parameters::NewtonRelaxRecovery>
+        ("Whether the Newton relaxation lowered by the update stabilization "
+         "recovers within a time step: off (it stays for the rest of the step), "
+         "reset:K (back to 1 after K iterations without oscillation), step:K "
+         "(raised by the relaxation increment in every such iteration from the "
+         "K-th on) or mono:K (back to 1 after K such iterations in which no "
+         "residual norm rose)");
 }
 
 template <class TypeTag>
@@ -171,6 +186,7 @@ nonlinearIteration(const SimulatorTimerInterface& timer,
     if (this->simulator_.problem().iterationContext().needsTimestepInit()) {
         this->residual_norms_history_.clear();
         this->current_relaxation_ = 1.0;
+        this->relax_recovery_.beginTimeStep();
         this->dx_old_ = 0.0;
         this->convergence_reports_.push_back({timer.reportStepNum(), timer.currentStepNum(), {}});
         this->convergence_reports_.back().report.reserve(numEq);
@@ -249,6 +265,21 @@ nonlinearIterationNewton(const SimulatorTimerInterface& timer,
                 if (this->terminalOutputEnabled()) {
                     OpmLog::info("    Oscillating behavior detected: Relaxation set to "
                                  + std::to_string(this->current_relaxation_));
+                }
+            }
+
+            if (this->relax_recovery_.rule() != NewtonRelaxationRecovery::Rule::Off) {
+                const Scalar relaxation =
+                    this->relax_recovery_.relaxation(isOscillate,
+                                                     this->current_relaxation_,
+                                                     nonlinearSolver.relaxIncrement(),
+                                                     this->residual_norms_history_);
+                if (relaxation != this->current_relaxation_) {
+                    this->current_relaxation_ = relaxation;
+                    if (this->terminalOutputEnabled()) {
+                        OpmLog::info("    No oscillation any more: Relaxation set to "
+                                     + std::to_string(this->current_relaxation_));
+                    }
                 }
             }
 

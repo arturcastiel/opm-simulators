@@ -155,6 +155,7 @@ public:
             "flashed phases are then rescaled to fill the pore volume. When "
             "disabled (the default), the input SWAT is retained.");
         GetPropType<TypeTag, Properties::WellModel>::registerParameters();
+        GetPropType<TypeTag, Properties::NonlinearSystem>::registerParameters();
     }
 
     //! The zero-based reservoir EOS region of a cell.
