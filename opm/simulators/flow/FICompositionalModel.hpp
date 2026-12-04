@@ -132,6 +132,16 @@ public:
     }
 
     /*!
+     * \brief A number that changes whenever the cached intensive quantities of
+     *        time level 0 change: what the linearization computed from them
+     *        holds while it is the same.
+     */
+    std::uint64_t quantitiesStamp() const
+    {
+        return quantitiesStamp_;
+    }
+
+    /*!
      * \brief The storage derivatives that the linearization kept for a cell,
      *        if they belong to its current intensive quantities; else nullptr.
      */

@@ -57,6 +57,7 @@
 #include <algorithm>
 #include <cassert>
 #include <cstddef>
+#include <cstdint>
 #include <exception>
 #include <iostream>
 #include <map>
@@ -905,6 +906,14 @@ public:
     }
 
 private:
+    // The flux part of a cell's residual and diagonal block: the sums over
+    // its faces before the storage term is added.
+    struct FluxTerms
+    {
+        VectorBlockCPU residual;
+        MatrixBlockCPU diagonal;
+    };
+
     template <class SubDomainType>
     void linearize_(const SubDomainType& domain, const bool cellLoopAssigns)
     {
@@ -932,6 +941,23 @@ private:
         const unsigned int numCells = domain.cells.size();
 
         if constexpr (!run_assembly_on_gpu) {
+            // A linearization of the whole domain keeps the flux terms of its
+            // cells. The next one takes them where the model's cached
+            // quantities are the same, as in the first linearization of a time
+            // step after the one that converged on them: the flux terms are
+            // those quantities' alone, and the faces' blocks still hold theirs.
+            FluxTerms* keptFlux = nullptr;
+            bool reuseFlux = false;
+            std::uint64_t stamp = 0;
+            if constexpr (requires { model_().quantitiesStamp(); }) {
+                if (cellLoopAssigns) {
+                    stamp = model_().quantitiesStamp();
+                    reuseFlux = stamp == fluxStamp_;
+                    fluxTerms_.resize(numCells);
+                    keptFlux = fluxTerms_.data();
+                }
+            }
+            fluxStamp_ = 0;
             linearize_parallelization_wrapper(
                 numCells /*numCells*/,
                 domain,
@@ -941,7 +967,12 @@ private:
                 model_(),
                 dt,
                 problem_(),
-                cellLoopAssigns);
+                cellLoopAssigns,
+                keptFlux,
+                reuseFlux);
+            if (keptFlux != nullptr) {
+                fluxStamp_ = stamp;
+            }
 
             linearize_bc<IntensiveQuantities, Model, LocalResidual>(
                 diagMatAddress_, residual_, boundaryInfo_);
@@ -973,7 +1004,9 @@ private:
                                            const ModelClass& model,
                                            Scalar dt,
                                            const ProblemT& problem,
-                                           const bool cellLoopAssigns)
+                                           const bool cellLoopAssigns,
+                                           FluxTerms* keptFlux,
+                                           const bool reuseFlux)
     {
         if (cellLoopAssigns) {
 #ifdef _OPENMP
@@ -988,7 +1021,9 @@ private:
                                                            model,
                                                            velocityInfo_,
                                                            dt,
-                                                           problem);
+                                                           problem,
+                                                           keptFlux,
+                                                           reuseFlux);
             }
             return;
         }
@@ -1050,7 +1085,9 @@ public:
     // With firstWrite, the cell's diagonal block and residual and the blocks
     // of its faces in the neighbours' rows are written here first: they are
     // not zeroed before. A face block takes 0 - bMat, the bits of
-    // 0 + (-1 * bMat) for every bMat, signed zeros included.
+    // 0 + (-1 * bMat) for every bMat, signed zeros included. With keptFlux,
+    // the cell's flux terms are kept there, or, with reuseFlux, taken from
+    // there instead of computed: its face blocks are then left as they are.
     template <bool useGPU,
               class LocalResidualT,
               bool firstWrite = false,
@@ -1069,7 +1106,9 @@ public:
                                                const ModelClass& model,
                                                VelocityInfoType& velocityInfo,
                                                const Scalar dt,
-                                               const ProblemType& problem)
+                                               const ProblemType& problem,
+                                               FluxTerms* keptFlux = nullptr,
+                                               const bool reuseFlux = false)
     {
 #if OPM_IS_INSIDE_HOST_FUNCTION
         OPM_TIMEBLOCK_LOCAL(linearizationForEachCell, Subsystem::Assembly);
@@ -1082,12 +1121,18 @@ public:
         ADVectorBlock darcyFlux(0.0);
         const auto& intQuantsIn = model.intensiveQuantities(globI, /*timeIdx*/ 0);
         if constexpr (firstWrite) {
-            residual[globI] = 0.0;
-            *diagMatAddress[globI] = 0.0;
+            if (reuseFlux) {
+                residual[globI] = keptFlux[globI].residual;
+                *diagMatAddress[globI] = keptFlux[globI].diagonal;
+            }
+            else {
+                residual[globI] = 0.0;
+                *diagMatAddress[globI] = 0.0;
+            }
         }
 
         // Flux term.
-        {
+        if (!reuseFlux) {
 #if OPM_IS_INSIDE_HOST_FUNCTION
             OPM_TIMEBLOCK_LOCAL(fluxCalculationForEachCell, Subsystem::Assembly);
 #endif
@@ -1138,6 +1183,12 @@ public:
                     *nbInfo.matBlockAddress += bMat;
                 }
                 ++loc;
+            }
+            if constexpr (firstWrite) {
+                if (keptFlux != nullptr) {
+                    keptFlux[globI].residual = residual[globI];
+                    keptFlux[globI].diagonal = *diagMatAddress[globI];
+                }
             }
         }
 
@@ -1242,6 +1293,8 @@ private:
 
     void updateStoredTransmissibilities()
     {
+        // the kept flux terms belong to the transmissibilities replaced here
+        fluxStamp_ = 0;
         if (neighborInfo_.empty()) {
             // This function was called before createMatrix_() was called.
             // We call initFirstIteration_(), not createMatrix_(), because
@@ -1310,6 +1363,12 @@ private:
     // matrix).
     bool cellLoopAssigns_ = false;
     std::vector<MatrixBlockCPU*> blocksNotAssigned_ {};
+
+    // The flux terms of every cell in the last linearization of the whole
+    // domain, and the model's stamp of the cached quantities they were
+    // computed from; zero where none are kept.
+    std::vector<FluxTerms> fluxTerms_ {};
+    std::uint64_t fluxStamp_ = 0;
 
     FullDomain<> fullDomain_;
 
